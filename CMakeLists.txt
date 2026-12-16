@@ -28,6 +28,7 @@ set(SOURCES
   src/crypto.c
   src/ed25519.c
   src/keys.c
+  src/vuln.c
   vendor/monocypher/monocypher.c
   vendor/monocypher/monocypher-ed25519.c
 )
@@ -89,5 +90,8 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m5_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m5.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m6_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m6.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 endif()
