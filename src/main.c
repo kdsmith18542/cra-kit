@@ -11,8 +11,8 @@ void print_usage(void) {
     printf("  init     Create .crakit/ skeleton\n");
     printf("  sbom     Build SBOM from map/binary/ccdb\n");
     printf("  vex      Triage (add/list/export) — stub\n");
-    printf("  check    CI gate — stub\n");
-    printf("  verify   Verify SBOM signature offline\n");
+    printf("  check    CI gate (structural SBOM/binary gate)\n");
+    printf("  verify   Verify SBOM signature offline — not implemented yet\n");
     printf("  docs     Generate technical-file/ skeleton\n");
     printf("  cbom     Crypto inventory scan — stub\n");
     printf("  version  Print version\n");

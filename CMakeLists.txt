@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 0.1.0 LANGUAGES C)
+project(cra-kit VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -9,16 +9,17 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_compile_options(-Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong)
 add_link_options(-Wl,-z,RelRO,-z,Now,-z,noexecstack)
 
-# Sources (skeleton — parsers are stubs, wired for M1/M2)
 set(SOURCES
   src/main.c
   src/cmd_init.c
   src/cmd_sbom.c
+  src/cmd_check.c
   src/cmd_stub.c
   src/map_gnu.c
   src/map_lld.c
   src/elfread.c
   src/graph.c
+  src/ingest_cc.c
   src/crypto.c
 )
 
@@ -32,13 +33,32 @@ enable_testing()
 add_test(NAME help COMMAND cra-kit --help)
 add_test(NAME version COMMAND cra-kit version)
 
-# M1: map parsers on 3 real-world-style maps
+# Unit tests: hashes, graph, purl/identity, archive hashing, map pruning
+add_executable(test_graph
+  tests/test_graph.c
+  src/graph.c
+  src/ingest_cc.c
+  src/map_gnu.c
+  src/map_lld.c
+  src/elfread.c
+  src/crypto.c
+)
+target_include_directories(test_graph PRIVATE src)
+add_test(NAME unit_graph
+  COMMAND test_graph ${CMAKE_SOURCE_DIR}/tests/data ${CMAKE_BINARY_DIR})
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+  # Map fixtures (tests/data/*.map — note .gitignore exception;
+  # these were previously swallowed by the *.map ignore rule)
   add_test(NAME sbom_arm
-    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_arm_gcc.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/arm.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/arm.cdx.json 4")
+    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_arm_gcc.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/arm.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/arm.cdx.json 6 unused.o spi.o")
   add_test(NAME sbom_riscv
-    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_riscv_lld.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/riscv.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/riscv.cdx.json 4")
+    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_riscv_lld.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/riscv.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/riscv.cdx.json 5")
   add_test(NAME sbom_musl
-    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_x86_musl.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/musl.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/musl.cdx.json 3")
+    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_x86_musl.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/musl.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/musl.cdx.json 4 dead.o")
+  # M2 integration: determinism, check exit codes, ccdb, self-build gate
+  add_test(NAME m2_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m2.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 endif()

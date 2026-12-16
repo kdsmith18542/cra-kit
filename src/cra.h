@@ -2,7 +2,7 @@
 #ifndef CRA_H
 #define CRA_H
 
-#define CRA_VERSION "0.1.0-skeleton"
+#define CRA_VERSION "0.2.0-m2"
 #define CRA_EXIT_PASS 0
 #define CRA_EXIT_POLICY_FAIL 2
 #define CRA_EXIT_USAGE 3
