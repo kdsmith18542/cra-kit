@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include "keys.h"
 #include "crypto.h"
@@ -330,13 +331,6 @@ int cra_dsse_write(const char *path, const char *payload_type,
     return ok ? 0 : -1;
 }
 
-static int verify_detached(const char *sigpath, const uint8_t pk[32],
-                           const unsigned char *data, size_t len) {
-    uint8_t sig[64];
-    if (cra_sig_load(sigpath, sig) != 0) return -1;
-    return cra_ed25519_verify(data, len, pk, sig);
-}
-
 static int verify_dsse(const char *text, const uint8_t pk[32],
                        const unsigned char *data, size_t len) {
     char ptype[160] = "";
@@ -372,24 +366,57 @@ static int verify_dsse(const char *text, const uint8_t pk[32],
     return rc;
 }
 
+/* Load public keys from a PEM file or from all PEM files in a directory
+ * (key rotation). Returns count, or -1 if nothing could be loaded. */
+static int load_pubkeys(const char *pubpath, uint8_t keys[][32], int cap) {
+    struct stat st;
+    if (stat(pubpath, &st) != 0) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(pubpath);
+        int n = 0;
+        if (!d) return -1;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL && n < cap) {
+            char path[1024];
+            if (e->d_name[0] == '.') continue;
+            if (snprintf(path, sizeof path, "%s/%s", pubpath, e->d_name) >= (int)sizeof path)
+                continue;
+            if (cra_key_load_public(path, keys[n]) == 0) n++;
+        }
+        closedir(d);
+        return n > 0 ? n : -1;
+    }
+    if (cra_key_load_public(pubpath, keys[0]) == 0) return 1;
+    return -1;
+}
+
 int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
                          const unsigned char *data, size_t len,
                          char *keyid_out, size_t keyid_sz) {
-    uint8_t pk[32];
-    if (cra_key_load_public(pubpath, pk) != 0) return -1;
+    uint8_t keys[64][32];
+    int nkeys = load_pubkeys(pubpath, keys, 64);
+    if (nkeys < 1) return -1;
     size_t slen = 0;
     char *text = cra_read_file(sigpath, 300u * 1024u * 1024u, &slen);
     if (!text) return -1;
     const char *t = text;
     while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r') t++;
-    int rc;
-    if (*t == '{') rc = verify_dsse(t, pk, data, len);
-    else rc = verify_detached(sigpath, pk, data, len);
+    int matched = -1;
+    if (*t == '{') {
+        for (int k = 0; k < nkeys; k++)
+            if (verify_dsse(t, keys[k], data, len) == 0) { matched = k; break; }
+    } else {
+        uint8_t sig[64];
+        if (cra_sig_load(sigpath, sig) == 0) {
+            for (int k = 0; k < nkeys; k++)
+                if (cra_ed25519_verify(data, len, keys[k], sig) == 0) { matched = k; break; }
+        }
+    }
     free(text);
-    if (rc != 0) return -1;
+    if (matched < 0) return -1;
     if (keyid_out && keyid_sz >= 17) {
         char kid[17];
-        cra_keyid_hex(pk, kid);
+        cra_keyid_hex(keys[matched], kid);
         memcpy(keyid_out, kid, 17);
     }
     return 0;

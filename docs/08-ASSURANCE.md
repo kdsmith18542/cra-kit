@@ -42,7 +42,10 @@ exists.
 
 * Parser heuristics (KEV product↔component word match; ELF LE-only;
   LLD maps reuse GNU heuristics).
-* KEV matching is CISA KEV list only — not a CVE↔version resolver.
-* Detached signatures only (no DSSE yet).
-* Fuzz corpus / long fuzz runs and arm64/riscv64 release artifacts
-  are post-1.0.
+* CISA KEV matching is name-heuristic; true package+version range
+  resolution is available via `check --vuln` (OSV-style offline file).
+* Fuzz targets + seeds run 60s each in CI; longer fuzz runs are
+  continuous work, not a gate.
+* Key revocation (`revoked.txt`) not implemented; key rotation works by
+  passing a directory of PEM public keys via `--pub`. DSSE envelope
+  signing/verification is supported.
