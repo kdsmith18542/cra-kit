@@ -31,3 +31,14 @@ target_compile_definitions(cra-kit PRIVATE CRA_KIT_VERSION="${PROJECT_VERSION}")
 enable_testing()
 add_test(NAME help COMMAND cra-kit --help)
 add_test(NAME version COMMAND cra-kit version)
+
+# M1: map parsers on 3 real-world-style maps
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME sbom_arm
+    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_arm_gcc.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/arm.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/arm.cdx.json 4")
+  add_test(NAME sbom_riscv
+    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_riscv_lld.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/riscv.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/riscv.cdx.json 4")
+  add_test(NAME sbom_musl
+    COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_x86_musl.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/musl.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/musl.cdx.json 3")
+endif()
