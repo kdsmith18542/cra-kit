@@ -15,6 +15,10 @@ set(SOURCES
   src/cmd_sbom.c
   src/cmd_check.c
   src/cmd_stub.c
+  src/cmd_vex.c
+  src/cmd_cbom.c
+  src/cmd_docs.c
+  src/util.c
   src/map_gnu.c
   src/map_lld.c
   src/elfread.c
@@ -58,6 +62,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME sbom_musl
     COMMAND sh -c "$<TARGET_FILE:cra-kit> sbom --map ${CMAKE_SOURCE_DIR}/tests/data/map_x86_musl.map --binary $<TARGET_FILE:cra-kit> --cdx ${CMAKE_BINARY_DIR}/musl.cdx.json && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_sbom.py ${CMAKE_BINARY_DIR}/musl.cdx.json 4 dead.o")
   # M2 integration: determinism, check exit codes, ccdb, self-build gate
+  add_test(NAME m3_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m3.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m2_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m2.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})

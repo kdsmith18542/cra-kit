@@ -10,11 +10,11 @@ void print_usage(void) {
     printf("\nCommands:\n");
     printf("  init     Create .crakit/ skeleton\n");
     printf("  sbom     Build SBOM from map/binary/ccdb\n");
-    printf("  vex      Triage (add/list/export) — stub\n");
+    printf("  vex      Triage (add/list/export)\n");
     printf("  check    CI gate (structural SBOM/binary gate)\n");
     printf("  verify   Verify SBOM signature offline — not implemented yet\n");
     printf("  docs     Generate technical-file/ skeleton\n");
-    printf("  cbom     Crypto inventory scan — stub\n");
+    printf("  cbom     Crypto inventory scan\n");
     printf("  version  Print version\n");
     printf("\nGlobal:\n");
     printf("  -h, --help  Show this help\n");
