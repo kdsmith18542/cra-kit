@@ -1,0 +1,39 @@
+Archive member included to satisfy reference by file (symbol)
+
+build/libdrivers.a(uart.o)    build/main.o (uart_init)
+build/libdrivers.a(gpio.o)    build/main.o (gpio_write)
+/opt/arm-none-eabi/lib/libc.a(printf.o)
+                              build/main.o (printf)
+/opt/arm-none-eabi/lib/libc.a(malloc.o)
+                              build/libdrivers.a(uart.o) (malloc)
+/opt/arm-none-eabi/lib/libgcc.a(_divsi3.o)
+                              build/board.o (__divsi3)
+
+Discarded input sections
+
+ .text.unused_helper
+                0x0000000000000000       0x2c build/unused.o
+ .text.spi_init 0x0000000000000000       0x40 build/libdrivers.a(spi.o)
+ .rodata.unused 0x0000000000000000       0x10 build/board.o
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            0x08000000         0x00080000         xr
+RAM              0x20000000         0x00020000         xrw
+*default*        0x0000000000000000 0xffffffffffffffff
+
+Linker script and memory map
+
+.text           0x08000000    0x1a40
+ *(.isr_vector)
+ .isr_vector    0x08000000       0x188 build/startup_stm32f4.o
+ *(.text*)
+ .text.main     0x08000188        0x94 build/main.o
+ .text.board_init
+                0x0800021c        0x60 build/board.o
+ .text.uart_init
+                0x0800027c        0x80 build/libdrivers.a(uart.o)
+ .text.printf   0x080002fc       0x120 /opt/arm-none-eabi/lib/libc.a(printf.o)
+.rodata         0x08001a40       0x100
+ .rodata.str1.4 0x08001a40        0x40 build/main.o

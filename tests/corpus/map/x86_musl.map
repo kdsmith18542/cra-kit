@@ -1,0 +1,23 @@
+Archive member included to satisfy reference by file (symbol)
+
+/usr/lib/x86_64-linux-musl/libc.a(printf.o)
+                              build/main.o (printf)
+/usr/lib/x86_64-linux-musl/libc.a(malloc.o)
+                              build/main.o (malloc)
+
+Discarded input sections
+
+ .text.unused   0x0000000000000000       0x20 build/dead.o
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+*default*        0x0000000000000000 0xffffffffffffffff
+
+Linker script and memory map
+
+.text           0x0000000000401000     0x900
+ .text._start   0x0000000000401000       0x30 /usr/lib/x86_64-linux-musl/crt1.o
+ .text.main     0x0000000000401030       0x80 build/main.o
+ .text.printf   0x00000000004010b0      0x120 /usr/lib/x86_64-linux-musl/libc.a(printf.o)
+ .text.malloc   0x00000000004011d0       0x90 /usr/lib/x86_64-linux-musl/libc.a(malloc.o)
