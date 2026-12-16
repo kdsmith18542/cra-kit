@@ -28,6 +28,8 @@
 #include <sys/stat.h>
 #include "cra.h"
 #include "crypto.h"
+#include "ed25519.h"
+#include "keys.h"
 #include "util.h"
 
 #define CHECK_CAP (64u * 1024u * 1024u)
@@ -247,6 +249,143 @@ static int validate_hashes(const char *json, int *out_count) {
     return 0;
 }
 
+/* ---- VEX verdicts + KEV matching (M4) ---- */
+
+#define MAX_VEX_PAIRS 4096
+
+typedef struct {
+    char cve[32];
+    char verdict[32];
+    int clears;
+} vex_pair_t;
+
+static int verdict_clears(const char *v) {
+    /* store verdicts: not_affected|fixed clear; CycloneDX VEX states:
+       not_affected|resolved clear. affected/exploitable/under_investigation/
+       in_triage do NOT clear (fail-closed). */
+    return strcmp(v, "not_affected") == 0 || strcmp(v, "fixed") == 0 ||
+           strcmp(v, "resolved") == 0;
+}
+
+static void add_vex_pair(vex_pair_t *pairs, int *n, const char *cve, const char *verdict) {
+    if (*n >= MAX_VEX_PAIRS || !cve[0] || !verdict[0]) return;
+    snprintf(pairs[*n].cve, sizeof pairs[*n].cve, "%s", cve);
+    snprintf(pairs[*n].verdict, sizeof pairs[*n].verdict, "%s", verdict);
+    pairs[*n].clears = verdict_clears(verdict);
+    (*n)++;
+}
+
+/* Extract component "name" values from the "components" array. Root
+ * component (metadata) is intentionally excluded. */
+static int collect_component_names(const char *json, char names[][200], int cap) {
+    const char *sec = strstr(json, "\"components\"");
+    const char *p;
+    int n = 0;
+    if (!sec) return 0;
+    p = sec;
+    while (n < cap) {
+        const char *ref = strstr(p, "\"bom-ref\"");
+        const char *npos, *nextref;
+        if (!ref) break;
+        npos = strstr(ref, "\"name\"");
+        if (!npos) break;
+        nextref = strstr(ref + 9, "\"bom-ref\"");
+        if (nextref && nextref < npos) { p = nextref; continue; }
+        if (extract_string(npos, "name", names[n], 200)) n++;
+        p = npos + 6;
+    }
+    return n;
+}
+
+/* Component base token: strip archive member "(", extension ".", lowercase [a-z0-9] */
+static void comp_base_token(const char *in, char *out, size_t out_sz) {
+    size_t o = 0;
+    for (const char *p = in; *p && o + 1 < out_sz; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '(' || c == '.') break;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out[o++] = (char)c;
+    }
+    out[o] = '\0';
+}
+
+/* Deliberately simple, documented heuristic: component base name vs
+ * each alphanumeric word of the KEV product/vendorProject string.
+ * Match on equality, component-contains-word (word >= 4 chars), or
+ * "lib" prefix stripped. No fabricated CVE -> component mapping. */
+static int name_matches_product(const char *comp, const char *product) {
+    char c[200], w[200];
+    size_t lc;
+    const char *p = product;
+    comp_base_token(comp, c, sizeof c);
+    lc = strlen(c);
+    if (lc < 2) return 0;
+    while (*p) {
+        size_t o = 0;
+        while (*p && !isalnum((unsigned char)*p)) p++;
+        while (*p && isalnum((unsigned char)*p)) {
+            unsigned char ch = (unsigned char)*p++;
+            if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch - 'A' + 'a');
+            if (o + 1 < sizeof w) w[o++] = (char)ch;
+        }
+        w[o] = '\0';
+        if (o < 3) continue;
+        if (strcmp(c, w) == 0) return 1;
+        if (strncmp(c, "lib", 3) == 0 && strcmp(c + 3, w) == 0) return 1;
+        if (o >= 4 && strstr(c, w)) return 1;
+    }
+    return 0;
+}
+
+/* Walk CISA KEV JSON vulnerabilities: for each CVE whose product/vendor
+ * matches an SBOM component, require a clearing VEX verdict. */
+static void kev_check(const char *kjson, char names[][200], int nnames,
+                      const vex_pair_t *vex, int nvex,
+                      int *out_entries, int *out_matched, int *out_failed) {
+    int entries = 0, matched = 0, failed = 0;
+    const char *p = kjson;
+    while ((p = strstr(p, "\"cveID\"")) != NULL) {
+        char cve[64] = "", product[128] = "";
+        const char *next;
+        if (!extract_string(p, "cveID", cve, sizeof cve)) { p += 7; continue; }
+        entries++;
+        next = strstr(p + 7, "\"cveID\"");
+        const char *pp = strstr(p, "\"product\"");
+        if (pp && (!next || pp < next))
+            extract_string(pp, "product", product, sizeof product);
+        if (!product[0]) {
+            const char *vp = strstr(p, "\"vendorProject\"");
+            if (vp && (!next || vp < next))
+                extract_string(vp, "vendorProject", product, sizeof product);
+        }
+        if (product[0]) {
+            for (int i = 0; i < nnames; i++) {
+                if (!name_matches_product(names[i], product)) continue;
+                matched++;
+                const vex_pair_t *v = NULL;
+                for (int k = 0; k < nvex; k++)
+                    if (strcmp(vex[k].cve, cve) == 0) {
+                        v = &vex[k];
+                        if (v->clears) break;
+                    }
+                if (v && v->clears) {
+                    printf("check: KEV %s matched component '%s' (product '%s') "
+                           "— cleared by VEX (%s)\n", cve, names[i], product, v->verdict);
+                } else {
+                    printf("check: FAIL — KEV %s affects component '%s' (product '%s'): %s\n",
+                           cve, names[i], product,
+                           v ? "VEX verdict does not clear it" : "no VEX triage entry");
+                    failed++;
+                }
+            }
+        }
+        p += 7;
+    }
+    *out_entries = entries;
+    *out_matched = matched;
+    *out_failed = failed;
+}
+
 int cmd_check(int argc, char **argv) {
     const char *sbom = "sbom.cdx.json";
     const char *binary = NULL, *vex = NULL, *kev = NULL;
@@ -279,10 +418,9 @@ int cmd_check(int argc, char **argv) {
         *dst = argv[++i];
     }
 
-    if (signature || pub) {
-        printf("check: FAIL — signature verification is not implemented yet; "
-               "refusing to pass an unverified signature (fail-closed)\n");
-        return CRA_EXIT_VERIFY_FAIL;
+    if ((signature && !pub) || (pub && !signature)) {
+        fprintf(stderr, "check: --signature and --pub must be supplied together\n");
+        return CRA_EXIT_USAGE;
     }
 
     size_t sbom_len = 0;
@@ -290,6 +428,29 @@ int cmd_check(int argc, char **argv) {
     if (!json) {
         printf("check: FAIL — SBOM %s missing or unreadable (not clean: no evidence)\n", sbom);
         return CRA_EXIT_POLICY_FAIL;
+    }
+    int sig_verified = 0;
+    char sig_keyid[17] = "";
+    if (signature && pub) {
+        uint8_t pk[32], sig[64];
+        if (cra_key_load_public(pub, pk) != 0) {
+            printf("check: FAIL — cannot load public key %s (signature not verified)\n", pub);
+            free(json);
+            return CRA_EXIT_VERIFY_FAIL;
+        }
+        if (cra_sig_load(signature, sig) != 0) {
+            printf("check: FAIL — cannot load signature %s (signature not verified)\n", signature);
+            free(json);
+            return CRA_EXIT_VERIFY_FAIL;
+        }
+        if (cra_ed25519_verify((const uint8_t *)json, sbom_len, pk, sig) != 0) {
+            printf("check: FAIL — Ed25519 signature verification failed for %s\n", sbom);
+            free(json);
+            return CRA_EXIT_VERIFY_FAIL;
+        }
+        sig_verified = 1;
+        cra_keyid_hex(pk, sig_keyid);
+        printf("check: signature verified (Ed25519 key %s)\n", sig_keyid);
     }
     if (!json_valid(json)) {
         printf("check: FAIL — SBOM %s is not valid JSON\n", sbom);
@@ -362,6 +523,8 @@ int cmd_check(int argc, char **argv) {
         }
     }
 
+    static vex_pair_t vpairs[MAX_VEX_PAIRS];
+    int nvex = 0;
     if (vex) {
         size_t vlen = 0;
         char *vjson = read_file(vex, &vlen);
@@ -371,6 +534,20 @@ int cmd_check(int argc, char **argv) {
             return CRA_EXIT_POLICY_FAIL;
         }
         int ok = json_valid(vjson);
+        if (ok) {
+            /* CycloneDX VEX: {"vulnerabilities":[{"id":"CVE-...", "analysis":{"state":"..."}}]} */
+            const char *p = vjson;
+            while ((p = strstr(p, "\"id\"")) != NULL && nvex < MAX_VEX_PAIRS) {
+                char id[64] = "", state[64] = "";
+                if (!extract_string(p, "id", id, sizeof id)) { p += 4; continue; }
+                const char *next = strstr(p + 4, "\"id\"");
+                const char *sp = strstr(p, "\"state\"");
+                if (sp && (!next || sp < next))
+                    extract_string(sp, "state", state, sizeof state);
+                if (id[0] && state[0]) add_vex_pair(vpairs, &nvex, id, state);
+                p += 4;
+            }
+        }
         free(vjson);
         if (!ok) {
             printf("check: FAIL — VEX %s is not valid JSON\n", vex);
@@ -396,6 +573,12 @@ int cmd_check(int argc, char **argv) {
                 lines++;
                 if (!json_valid(line) || !strstr(line, "\"cve\"") ||
                     !strstr(line, "\"verdict\"")) bad = 1;
+                else {
+                    char cve[32] = "", verdict[32] = "";
+                    if (cra_json_get_string(line, "cve", cve, sizeof cve) &&
+                        cra_json_get_string(line, "verdict", verdict, sizeof verdict))
+                        add_vex_pair(vpairs, &nvex, cve, verdict);
+                }
             }
             free(store);
             if (bad) {
@@ -408,10 +591,11 @@ int cmd_check(int argc, char **argv) {
         }
     }
 
-    /* KEV snapshot staleness (docs/03): >30d warns, --strict fails.
-       Snapshot format: CISA KEV JSON (dateReleased) or {"date":...}.
-       No network fetch — snapshot is supplied/bundled by the user. */
+    /* KEV snapshot staleness + content matching. Snapshot format: CISA
+       KEV JSON (dateReleased + vulnerabilities[].cveID/product) or
+       {"date":...}. No network fetch — snapshot supplied by the user. */
     long kev_age = -1;
+    int kev_entries = 0, kev_matched = 0, kev_failed = 0;
     if (kev) {
         size_t klen = 0;
         char *kjson = cra_read_file(kev, CHECK_CAP, &klen);
@@ -431,21 +615,40 @@ int cmd_check(int argc, char **argv) {
         kdate[10] = '\0';
         char today[11]; cra_today(today);
         kev_age = cra_days_between(kdate, today);
-        free(kjson);
         if (kev_age < 0) {
             printf("check: FAIL — KEV snapshot date %s unparseable\n", kdate);
-            free(json);
+            free(kjson); free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (kev_age > 30) {
             printf("check: %s — KEV snapshot is %ld days old (>30d)%s\n",
                    strict ? "FAIL (--strict)" : "WARN", kev_age,
                    strict ? "" : "; refresh the snapshot");
-            if (strict) { free(json); return CRA_EXIT_POLICY_FAIL; }
+            if (strict) { free(kjson); free(json); return CRA_EXIT_POLICY_FAIL; }
+        }
+        static char comp_names[512][200];
+        int nnames = collect_component_names(json, comp_names, 512);
+        kev_check(kjson, comp_names, nnames, vpairs, nvex,
+                  &kev_entries, &kev_matched, &kev_failed);
+        free(kjson);
+        if (kev_failed > 0) {
+            printf("check: FAIL — %d KEV-matched CVE(s) not cleared by VEX "
+                   "(%d KEV entries, %d component match(es))\n",
+                   kev_failed, kev_entries, kev_matched);
+            free(json);
+            return CRA_EXIT_POLICY_FAIL;
         }
     }
 
     free(json);
+
+    char sig_note[96] = "";
+    if (sig_verified)
+        snprintf(sig_note, sizeof sig_note, ", signature %s verified", sig_keyid);
+    char kev_note[128] = "";
+    if (kev)
+        snprintf(kev_note, sizeof kev_note, ", KEV: %d entries, %d matched",
+                 kev_entries, kev_matched);
 
     if (!vex) {
         if (strict) {
@@ -453,17 +656,20 @@ int cmd_check(int argc, char **argv) {
                    ".crakit/vex.jsonl entries); refusing to call this clean\n");
             return CRA_EXIT_POLICY_FAIL;
         }
-        printf("check: PASS (structural gate only: %d bom-refs, %d hashes validated%s) "
-               "— skip: vulnerability reachability not evaluated (no VEX supplied); "
+        printf("check: PASS (structural gate only: %d bom-refs, %d hashes validated%s%s%s) "
+               "— skip: vulnerability reachability not evaluated (no VEX supplied%s); "
                "this is not a 'clean' verdict\n",
-               nrefs, nhashes, binary ? ", binary hash bound" : "");
+               nrefs, nhashes, binary ? ", binary hash bound" : "",
+               sig_note, kev_note,
+               kev ? "" : " and no --kev");
         return CRA_EXIT_PASS;
     }
-    printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s%s%s) "
-           "— skip: reachable-CVE evaluation against KEV contents not implemented; "
-           "VEX presence is evidence of triage, not proof of no reachable CVE\n",
+    printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s%s%s%s) "
+           "— %s\n",
            nrefs, nhashes, binary ? ", binary hash bound" : "",
            vex_from_store ? ", VEX from .crakit/vex.jsonl" : "",
-           kev_age >= 0 ? ", KEV snapshot age checked" : "");
+           sig_note, kev_note,
+           kev ? "KEV-matched CVEs cleared or none matched; VEX triage present"
+               : "skip: reachable-CVE evaluation against KEV not performed (no --kev supplied)");
     return CRA_EXIT_PASS;
 }

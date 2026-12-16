@@ -2,7 +2,9 @@
 #ifndef CRA_H
 #define CRA_H
 
-#define CRA_VERSION "0.3.0-m3"
+#ifndef CRA_VERSION
+#define CRA_VERSION "0.4.0"
+#endif
 #define CRA_EXIT_PASS 0
 #define CRA_EXIT_POLICY_FAIL 2
 #define CRA_EXIT_USAGE 3
@@ -14,6 +16,7 @@ int cmd_sbom(int argc, char **argv);
 int cmd_vex(int argc, char **argv);
 int cmd_check(int argc, char **argv);
 int cmd_verify(int argc, char **argv);
+int cmd_keygen(int argc, char **argv);
 int cmd_docs(int argc, char **argv);
 int cmd_cbom(int argc, char **argv);
 

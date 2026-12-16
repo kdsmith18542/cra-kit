@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 0.2.0 LANGUAGES C)
+project(cra-kit VERSION 0.4.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -14,7 +14,8 @@ set(SOURCES
   src/cmd_init.c
   src/cmd_sbom.c
   src/cmd_check.c
-  src/cmd_stub.c
+  src/cmd_keygen.c
+  src/cmd_verify.c
   src/cmd_vex.c
   src/cmd_cbom.c
   src/cmd_docs.c
@@ -25,6 +26,8 @@ set(SOURCES
   src/graph.c
   src/ingest_cc.c
   src/crypto.c
+  src/ed25519.c
+  src/keys.c
 )
 
 add_executable(cra-kit ${SOURCES})
@@ -51,6 +54,15 @@ target_include_directories(test_graph PRIVATE src)
 add_test(NAME unit_graph
   COMMAND test_graph ${CMAKE_SOURCE_DIR}/tests/data ${CMAKE_BINARY_DIR})
 
+# Unit tests: Ed25519 RFC 8032 vectors + negative tests
+add_executable(test_ed25519
+  tests/test_ed25519.c
+  src/ed25519.c
+  src/crypto.c
+)
+target_include_directories(test_ed25519 PRIVATE src)
+add_test(NAME unit_ed25519 COMMAND test_ed25519)
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   # Map fixtures (tests/data/*.map — note .gitignore exception;
@@ -67,5 +79,8 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m2_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m2.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m4_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m4.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 endif()
