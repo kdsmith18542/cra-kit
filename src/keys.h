@@ -76,6 +76,14 @@ int cra_dsse_write(const char *path, const char *payload_type,
                    const unsigned char *payload, size_t payload_len,
                    const uint8_t pk[32], const uint8_t sk[64]);
 
+/* Write a single-signature Ed25519 DSSE envelope from an externally
+ * produced 64-byte signature over the DSSE PAE (for HSM/PKCS#11 signing
+ * workflows). keyid must be 16 hex characters; payload_type must be
+ * printable ASCII without quotes/backslashes. Returns 0 ok. */
+int cra_dsse_write_external(const char *path, const char *payload_type,
+                            const unsigned char *payload, size_t payload_len,
+                            const char *keyid, const uint8_t sig[64]);
+
 /* Sign FILE with one or more Ed25519 private key PEMs (1..8) and an
  * optional ML-DSA-65 private key. Writes FILE.sig (detached Ed25519 from
  * the first key) and FILE.dsse.json (one signature per key, with an

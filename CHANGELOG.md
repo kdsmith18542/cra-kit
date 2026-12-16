@@ -5,6 +5,45 @@ All notable changes to cra-kit are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-16
+
+### Added
+
+- Optional offline CVE snapshot helper `scripts/refresh_snapshots.py`
+  (Python standard library only, installed to `<datadir>/cra-kit/`):
+  - `--sbom FILE` queries OSV for CycloneDX components carrying a purl
+    (package purl stripped of version/qualifiers, component or purl version
+    supplied separately), deduplicates queries, follows `next_page_token`
+    pagination, retries transient HTTP/network errors, caps inputs and
+    responses at 64 MiB, and writes deduplicated records sorted by id.
+  - `--osv-json FILE` (repeatable) merges local OSV JSON offline;
+    conflicting duplicate record ids fail closed.
+  - `--fetch-kev` fetches the CISA KEV feed and normalizes/sorts entries by
+    `cveID`; `--kev-json FILE` normalizes a local KEV file instead.
+  - `--offline` forbids network operations; deterministic outputs are
+    written atomically (temp file, fsync, rename) only after all inputs
+    succeed, so failures leave existing snapshots untouched.
+- External HSM/PKCS#11 DSSE signing workflow:
+  - `dsse pae FILE [--type MIME] [--out FILE]` exports the exact DSSE v1
+    pre-authentication encoding for a file.
+  - `dsse attach FILE --keyid HEX --sig SIGFILE [--pub pub.pem] [--type MIME]
+    [--out FILE]` assembles a standard single-signature `ed25519` DSSE
+    envelope from a raw 64-byte, hex or base64 signature. With `--pub` the
+    keyid must match the SPKI public key and the signature is verified over
+    the PAE before output is written; without `--pub` the summary notes the
+    envelope is unvalidated.
+- OSS-Fuzz project files under `oss-fuzz/` (`project.yaml`, `Dockerfile`,
+  `build.sh`, `README.md`) building `fuzz_map`, `fuzz_vuln` and `fuzz_sig`
+  with libFuzzer plus zipped seed corpora; the CI fuzz workflow builds and
+  smoke-runs the targets through `oss-fuzz/build.sh`.
+
+### Changed
+
+- Version bumped to 1.3.0; docs, man page, shell completions and help text
+  updated for `dsse`, the snapshot helper and OSS-Fuzz integration.
+- Test suite extended with `m19_integration` (snapshot helper) and
+  `m20_integration` (external DSSE/HSM workflow), now 29 ctest targets.
+
 ## [1.2.0] - 2026-12-16
 
 ### Security
@@ -147,6 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libFuzzer targets with nightly fuzzing, and a 50kLOC performance
   benchmark.
 
+[1.3.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/kdsmith18542/cra-kit/releases/tag/v1.0.0

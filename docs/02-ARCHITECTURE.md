@@ -22,14 +22,14 @@ No daemon, no network. Language: C11. Single executable.
 
 | Module | Responsibility | Files |
 |---|---|---|
-| CLI | argument parsing and dispatch: `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff` | `main.c`, `cmd_*.c` |
+| CLI | argument parsing and dispatch: `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff`, `dsse` | `main.c`, `cmd_*.c` |
 | Ingest | `compile_commands.json` parsing with link-trace pruning; build-log link tokens | `ingest_cc.c`, `ingest.h` |
 | Map parsers | GNU ld/LLD, ARM armlink/Keil and IAR ILINK map parsing (bounded, streaming); generic object/archive token scan fallback | `map_gnu.c`, `map_lld.c`, `map_arm.c`, `map_iar.c`, `map_other.c`, `parsers.h` |
 | ELF reader | ELF32/ELF64 little- and big-endian Build-ID, `DT_NEEDED`, `RUNPATH`/`RPATH` and `.comment` producer extraction; no exec, read-only | `elfread.c` |
 | Graph | component dedup, deterministic ordering, archive-member and object hashing, vendored and package-owned identity purls | `graph.c`, `graph.h` |
 | Package ownership | dpkg/apk sysroot databases, rpm manifests and Yocto SPDX 2.2/2.3 JSON import with deterministic path/source matching | `pkgown.c`, `pkgown.h` |
 | Hash | SHA-256 and SHA-512 (FIPS 180-4) | `crypto.c`, `crypto.h` |
-| Keys / signatures | Ed25519 wrapper over vendored Monocypher; ML-DSA-65 wrapper over vendored PQClean (FIPS 204); HSS/LMS and XMSS wrappers over vendored hash-sigs and XMSS reference code; PKCS#8/SPKI and CRA-KIT PEM keys; encrypted private keys (Argon2id + XChaCha20-Poly1305); stateful key locking and atomic state persistence; base64; detached and multi-signature DSSE envelopes with `alg` and threshold counting; keyring, legacy and DSSE-signed revocation lists | `ed25519.c`, `mldsa.c`, `stateful.c`, `keys.c`, `vendor/pqclean/`, `vendor/hash-sigs/`, `vendor/xmss/` |
+| Keys / signatures | Ed25519 wrapper over vendored Monocypher; external-signature DSSE assembly (`dsse pae`/`attach`) for HSM/PKCS#11 workflows (`cmd_dsse.c`); ML-DSA-65 wrapper over vendored PQClean (FIPS 204); HSS/LMS and XMSS wrappers over vendored hash-sigs and XMSS reference code; PKCS#8/SPKI and CRA-KIT PEM keys; encrypted private keys (Argon2id + XChaCha20-Poly1305); stateful key locking and atomic state persistence; base64; detached and multi-signature DSSE envelopes with `alg` and threshold counting; keyring, legacy and DSSE-signed revocation lists | `ed25519.c`, `mldsa.c`, `stateful.c`, `keys.c`, `vendor/pqclean/`, `vendor/hash-sigs/`, `vendor/xmss/` |
 | Vulnerability data | OSV-style JSON parser and version-range matcher (withdrawn handling, severity, percent-decoded purls); CISA KEV and VEX evaluation | `vuln.c`, `cmd_check.c` |
 | Policy | strict TOML-subset `.crakit/policy.toml` loader and CI policy evaluation (evidence, thresholds, required algorithms, licenses, KEV age) | `policy.c`, `policy.h` |
 | CBOM | crypto API token scan with quantum-security levels | `cmd_cbom.c` |
@@ -52,6 +52,7 @@ No daemon, no network. Language: C11. Single executable.
 ## 2.4 Interfaces
 
 - Exit codes: `0` pass, `2` policy failure / invalid evidence, `3` usage error, `4` signature verification failure.
+- Snapshot helper: `scripts/refresh_snapshots.py` (Python stdlib only, separate from the binary) queries OSV for SBOM purls, merges local OSV JSON, normalizes CISA KEV feeds and writes `.crakit/vuln.json` / `.crakit/kev.json` atomically; the `cra-kit` binary itself never accesses the network.
 - Outputs: CycloneDX 1.6 JSON; SPDX 2.3 JSON; CycloneDX VEX 1.6 JSON; CBOM JSON; SARIF 2.1.0 for `check`.
 - DSSE: `payloadType` is `application/vnd.cyclonedx+json`, `application/spdx+json` or `application/octet-stream`; PAE format `DSSEv1`; the `signatures` array holds one or more signatures, each with `keyid`, `alg` (`ed25519`, `ml-dsa-65`, `hss-lms` or `xmss`) and `sig`. Verification counts distinct valid non-revoked signatures and honours `--min-signatures`.
 - Determinism: no timestamps except the SPDX `creationInfo.created` date, which honours `SOURCE_DATE_EPOCH`; components sorted; identical inputs yield identical bytes. ELF `DT_NEEDED` components use deterministic `urn:cra-kit:elf-needed:` bom-refs and sorted sonames. ML-DSA-65 uses hedged signing, and HSS/LMS and XMSS signatures advance stateful private keys; DSSE envelopes containing those algorithms are not byte-identical across runs.
@@ -66,6 +67,6 @@ No daemon, no network. Language: C11. Single executable.
 
 ## 2.6 Resource limits
 
-- Map and ELF inputs: 256 MB cap (8 KiB line cap for armlink/IAR); build log, SBOM and OSV inputs: 64 MB cap; ownership inputs: 64 MiB per file, 8192-byte lines, 32768 ownership entries; policy files: 64 KiB.
+- Map and ELF inputs: 256 MB cap (8 KiB line cap for armlink/IAR); build log, SBOM and OSV inputs: 64 MB cap; ownership inputs: 64 MiB per file, 8192-byte lines, 32768 ownership entries; policy files: 64 KiB; snapshot helper requests/responses and inputs: 64 MiB caps.
 - Component limits: up to 4096 map components, 2048 diff components, 4096 VEX pairs and 4096 OSV records.
 - JSON parsing: bounded node pool and recursion depth in the vulnerability parser; bounded scanners in SBOM/diff/ownership/policy parsing; streaming JSON writer for SBOM generation.

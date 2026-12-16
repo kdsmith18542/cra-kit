@@ -1,4 +1,4 @@
-.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.2.0" "User Commands"
+.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.3.0" "User Commands"
 .SH NAME
 cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
 .SH SYNOPSIS
@@ -21,7 +21,11 @@ triage, and gates releases on SBOM structure, binary binding,
 signatures, VEX, KEV and OSV-style vulnerability data.
 .PP
 The tool makes no network requests. Missing or unreadable evidence is
-reported as a failure or skip, never as a clean result.
+reported as a failure or skip, never as a clean result. An optional
+separate helper script
+.B refresh_snapshots.py
+(Python standard library only) can build offline OSV/KEV snapshots; see
+SNAPSHOT HELPER below.
 .SH COMMANDS
 .TP
 .B init [\-\-force]
@@ -124,6 +128,33 @@ for *.cdx.json,
 for *.spdx.json and
 .B application/octet-stream
 otherwise.
+.TP
+.B dsse pae FILE [\-\-type MIME] [\-\-out FILE]
+Write the DSSE v1 pre-authentication encoding (PAE) for FILE to
+FILE.dsse.pae (or
+.BR \-\-out )
+for an external HSM or PKCS#11 signer using Ed25519. The payload type
+defaults as for
+.BR sign .
+Missing/unreadable input or write failure exits 2; bad options exit 3.
+.TP
+.B dsse attach FILE \-\-keyid HEX \-\-sig SIGFILE [\-\-pub pub.pem] [\-\-type MIME] [\-\-out FILE]
+Assemble FILE.dsse.json (or
+.BR \-\-out )
+from an externally produced 64-byte Ed25519 signature over the DSSE PAE.
+SIGFILE may contain the raw 64 bytes, 128 hex characters (optional
+whitespace) or base64. KEYID is 16 hex characters (normalized to
+lowercase). With
+.BR \-\-pub ,
+the Ed25519 SPKI public key is loaded, the keyid is checked against it,
+and the signature is verified over the PAE before the envelope is
+written; any failure exits 2 and leaves no output file. Without
+.BR \-\-pub
+the envelope is written unvalidated and the summary notes this. The
+resulting envelope verifies with
+.B verify
+and
+.BR check .
 .TP
 .B verify FILE [\-\-pub KEY_OR_KEYRING] [\-\-pq-pub PQ.pub.pem] [\-\-lms-pub LMS.pub.pem] [\-\-xmss-pub XMSS.pub.pem] [\-\-signature FILE] [\-\-min-signatures N]
 Verify a detached signature (default FILE.sig, hex or base64 Ed25519)
@@ -276,6 +307,32 @@ Print the cra-kit version.
 .TP
 .BR \-h ", " \-\-help ", " help
 Print global usage information.
+.SH SNAPSHOT HELPER
+The optional script
+.B refresh_snapshots.py
+(installed under share/cra-kit, Python standard library only) prepares
+deterministic snapshots for
+.BR check :
+.RS
+.IP \(bu 2
+--sbom FILE queries the OSV API (--osv-url) for each CycloneDX
+component carrying a purl, using the component version or purl version,
+with pagination, bounded retries/timeouts and 64 MiB response cap;
+records are deduplicated by id and sorted.
+.IP \(bu 2
+--osv-json FILE (repeatable) merges local OSV JSON inputs offline;
+--osv-out selects the output (default .crakit/vuln.json).
+.IP \(bu 2
+--fetch-kev downloads and validates the CISA KEV feed (--kev-url) and
+sorts entries by cveID; --kev-json FILE normalizes a local KEV JSON
+instead; --kev-out selects the output (default .crakit/kev.json).
+.IP \(bu 2
+--offline forbids network access and cannot be combined with --sbom or
+--fetch-kev.
+.IP \(bu 2
+Outputs are written atomically only after all inputs succeed; errors exit
+nonzero and leave existing snapshots untouched.
+.RE
 .SH EXIT STATUS
 .TP
 .B 0

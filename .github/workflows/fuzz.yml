@@ -22,6 +22,18 @@ jobs:
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep $((attempt * 5))
           done
+      - name: validate OSS-Fuzz build script
+        run: |
+          mkdir -p /tmp/oss-fuzz-out
+          CC=clang CXX=clang++ CFLAGS="-g -O1 -fsanitize=address,undefined" \
+            CXXFLAGS="-g -O1 -fsanitize=address,undefined" \
+            LIB_FUZZING_ENGINE="-fsanitize=fuzzer" OUT=/tmp/oss-fuzz-out \
+            bash oss-fuzz/build.sh
+          ls -l /tmp/oss-fuzz-out/fuzz_map /tmp/oss-fuzz-out/fuzz_vuln \
+            /tmp/oss-fuzz-out/fuzz_sig
+          /tmp/oss-fuzz-out/fuzz_map -max_total_time=2 -timeout=5 tests/corpus/map
+          /tmp/oss-fuzz-out/fuzz_vuln -max_total_time=2 -timeout=5 tests/corpus/vuln
+          /tmp/oss-fuzz-out/fuzz_sig -max_total_time=2 -timeout=5 tests/corpus/sig
       - name: fuzz map parser (60s)
         run: |
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \

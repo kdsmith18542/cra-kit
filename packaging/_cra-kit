@@ -10,6 +10,7 @@ _cra-kit() {
         'sbom:Build CycloneDX/SPDX SBOM from build truth'
         'sign:Sign any file (detached + DSSE envelopes)'
         'verify:Verify detached or DSSE signatures offline'
+        'dsse:Export DSSE PAE or attach external Ed25519 signatures'
         'vex:Vulnerability triage store (add/list/export)'
         'check:Offline CI gate for SBOM, signature, VEX, KEV and OSV data'
         'cbom:Scan source for cryptographic tokens and write a CBOM'
@@ -88,6 +89,17 @@ _cra-kit() {
                         '--signature[Signature file]:file:_files' \
                         '--min-signatures[Minimum valid signatures]:N:' \
                         '1:file:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                dsse)
+                    _arguments \
+                        '--type[DSSE payload MIME type]:MIME type:' \
+                        '--out[Output file]:file:_files' \
+                        '--keyid[Key identifier (16 hex)]:keyid:' \
+                        '--sig[External Ed25519 signature file]:file:_files' \
+                        '--pub[Ed25519 public key for validation]:file:_files' \
+                        '1:subcommand:(pae attach)' \
+                        '*:file:_files' \
                         '-h[Show help]' '--help[Show help]'
                     ;;
                 vex)

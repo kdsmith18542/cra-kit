@@ -5,6 +5,7 @@
 - Exit codes: `0` pass, `2` policy failure or invalid evidence, `3` usage error, `4` signature verification failure.
 - All outputs are offline and deterministic for identical inputs and Ed25519 keys (SPDX creation date honours `SOURCE_DATE_EPOCH`). ML-DSA-65 uses hedged signing, and HSS/LMS and XMSS signatures advance stateful keys, so DSSE output containing any of those algorithms is not byte-identical across runs.
 - Missing or unreadable evidence is reported as `FAIL` or `skip`; the tool does not print `clean` without evidence.
+- The `cra-kit` binary makes no network requests. The optional separate helper `scripts/refresh_snapshots.py` (Python standard library only) explicitly accesses OSV/CISA KEV HTTP endpoints to build offline `.crakit/vuln.json` and `.crakit/kev.json` snapshots; see "Snapshot helper" below.
 - File inputs are opened once and checked with `fstat` on the opened descriptor (regular file and size cap), avoiding check-then-use path races.
 
 ## `cra-kit init [--force]`
@@ -49,6 +50,13 @@ Options: `--pub KEY_OR_KEYRING`, `--pq-pub PQ.pub.pem`, `--lms-pub LMS.pub.pem`,
 - Valid signatures are counted once per distinct signature value (duplicate replay does not raise the count). Revoked signatures do not count.
 - Exit `0` when at least `--min-signatures` distinct valid non-revoked signatures verify, printing the count and first keyid. Exit `4` on invalid signature, threshold not met, or a signature that verifies only under revoked key(s).
 
+## `cra-kit dsse pae|attach`
+
+External HSM/PKCS#11 signing workflow (Ed25519). Private keys stay outside cra-kit; the HSM signs the DSSE PAE bytes.
+
+- `dsse pae FILE [--type MIME] [--out FILE]`: writes the DSSE v1 pre-authentication encoding (`DSSEv1 <len(type)> <type> <len(payload)> <payload>`) for `FILE` to `FILE.dsse.pae` (or `--out`). Payload type defaults as for `sign`. `--type` must be printable ASCII without quotes/backslashes. Missing/unreadable input or write failure exits `2`; bad options exit `3`.
+- `dsse attach FILE --keyid HEX --sig SIGFILE [--pub pub.pem] [--type MIME] [--out FILE]`: reads a 64-byte Ed25519 signature from `SIGFILE` (raw 64 bytes, 128 hex characters with optional whitespace, or base64), and writes `FILE.dsse.json` (or `--out`) with one `ed25519` signature and `alg`, matching the standard DSSE envelope format. `--keyid` must be 16 hex characters (normalized to lowercase). With `--pub`, cra-kit loads the Ed25519 SPKI public key, checks the keyid matches the public key, and verifies the signature over the DSSE PAE before writing anything; failure exits `2` and leaves no output file. Without `--pub`, the envelope is written unvalidated (the summary notes this; use `verify` or re-run with `--pub`).
+
 ## `cra-kit vex add|list|export`
 
 - `add --cve CVE-YYYY-NNNN+ --verdict {affected,not_affected,fixed,under_investigation} [--justification TEXT] [--component NAME] [--product NAME] [--store FILE]`
@@ -75,6 +83,16 @@ Checks performed:
 The final PASS line names which evidence was checked, whether a policy was applied, and which evaluations were skipped.
 
 With `--sarif FILE`, the check also writes a SARIF 2.1.0 log (rule ids `CRA-SBOM`, `CRA-SIGNATURE`, `CRA-VEX`, `CRA-VULN`, `CRA-KEV`, `CRA-POLICY`) on every exit path, including per-vulnerability error results. Skipped evaluations are recorded as `note` results.
+
+## Snapshot helper: `scripts/refresh_snapshots.py`
+
+Optional stdlib-only Python helper (not part of the offline binary; installed to `<datadir>/cra-kit/refresh_snapshots.py`). It produces deterministic snapshots for `check`:
+
+- `--sbom FILE`: reads CycloneDX components; for each component with a `purl`, strips version/qualifiers/subpath to form the package purl, uses the component `version` (or purl version) as the query version, deduplicates queries, and POSTs to the OSV API (`--osv-url`, default `https://api.osv.dev/v1/query`). Handles `next_page_token` pagination, caps records/responses at 64 MiB, retries transient 429/5xx/network errors (`--retries`, default 2; `--timeout`, default 20 s). Components without a purl are skipped and counted. Merged OSV records are deduplicated by `id`, sorted by id, and written to `--osv-out` (default `.crakit/vuln.json`); conflicting duplicate ids fail closed.
+- `--osv-json FILE` (repeatable): merges local OSV JSON inputs (single record, array, `{"vulns":[...]}` or `{"vulnerabilities":[...]}`) without network access; can be combined with `--sbom` querying.
+- `--fetch-kev`: fetches the CISA KEV feed (`--kev-url`) and validates `dateReleased`/`date` and `vulnerabilities`, sorting entries by `cveID` before writing `--kev-out` (default `.crakit/kev.json`). `--kev-json FILE` normalizes a local KEV JSON instead.
+- `--offline`: forbids network operations; cannot be combined with `--sbom` or `--fetch-kev` (use local `--osv-json`/`--kev-json` inputs).
+- Outputs are written atomically (temp file + fsync + rename) only after all inputs succeed; any error exits nonzero and leaves existing snapshots untouched. The generated files are accepted directly by `cra-kit check --vuln` / `--kev`.
 
 ## `cra-kit cbom --project-root DIR --out FILE`
 

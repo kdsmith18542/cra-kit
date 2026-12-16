@@ -837,6 +837,26 @@ int cra_dsse_write(const char *path, const char *payload_type,
     return dsse_write_entries(path, payload_type, payload, payload_len, &e, 1);
 }
 
+int cra_dsse_write_external(const char *path, const char *payload_type,
+                            const unsigned char *payload, size_t payload_len,
+                            const char *keyid, const uint8_t sig[64]) {
+    dsse_entry_t e;
+    if (!path || !*path || !payload_type || !*payload_type || !keyid || !sig)
+        return -1;
+    if (strlen(keyid) != 16) return -1;
+    for (int i = 0; i < 16; i++)
+        if (hexval((unsigned char)keyid[i]) < 0) return -1;
+    for (const char *p = payload_type; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20 || c >= 0x7f || c == '"' || c == '\\') return -1;
+    }
+    memcpy(e.keyid, keyid, 17);
+    e.alg = "ed25519";
+    e.sig = sig;
+    e.siglen = 64;
+    return dsse_write_entries(path, payload_type, payload, payload_len, &e, 1);
+}
+
 /* Ed25519-only DSSE verification (used for signed revocation lists). */
 static int verify_dsse(const char *text, const uint8_t pk[32],
                        const unsigned char *data, size_t len) {

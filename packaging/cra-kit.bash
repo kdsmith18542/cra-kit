@@ -20,7 +20,7 @@ _cra_kit() {
         prev="${COMP_WORDS[COMP_CWORD-1]}"
     fi
 
-    local cmds="init keygen sbom sign verify vex check cbom docs diff version help"
+    local cmds="init keygen sbom sign verify dsse vex check cbom docs diff version help"
     local global_opts="-h --help --version"
 
     # Locate the subcommand (first non-option word after argv[0]).
@@ -54,6 +54,9 @@ _cra_kit() {
             opts="--key --pq-key --lms-key --xmss-key --type -h --help" ;;
         verify)
             opts="--pub --pq-pub --lms-pub --xmss-pub --signature --min-signatures -h --help" ;;
+        dsse)
+            subcmds="pae attach"
+            opts="--type --out --keyid --sig --pub -h --help" ;;
         vex)
             subcmds="add list export"
             opts="--store --cve --verdict --justification --component --product --out -h --help" ;;
@@ -72,6 +75,25 @@ _cra_kit() {
     esac
 
     # Subcommand completion for "vex".
+    if [ "$cmd" = "dsse" ]; then
+        sub=""
+        for ((i = 2; i < COMP_CWORD; i++)); do
+            case "${COMP_WORDS[i]}" in
+                -*) continue ;;
+                *) sub="${COMP_WORDS[i]}"; break ;;
+            esac
+        done
+        if [ -z "$sub" ] && [[ "$cur" != -* ]]; then
+            _cra_kit_fill "$subcmds"
+            return 0
+        fi
+        if [ "$sub" = "pae" ]; then
+            opts="--type --out -h --help"
+        elif [ "$sub" = "attach" ]; then
+            opts="--type --out --keyid --sig --pub -h --help"
+        fi
+    fi
+
     if [ "$cmd" = "vex" ]; then
         sub=""
         for ((i = 2; i < COMP_CWORD; i++)); do
@@ -102,7 +124,7 @@ _cra_kit() {
         --verdict)
             _cra_kit_fill "affected not_affected fixed under_investigation"
             return 0 ;;
-        --out|--pub|--pq-out|--pq-pub|--lms-out|--lms-pub|--xmss-out|--xmss-pub|--passphrase-file|--key|--pq-key|--lms-key|--xmss-key|--cdx|--spdx|--map|--binary|--ccdb|--build-log|--pkg-db|--rpm-manifest|--yocto-spdx|--vex|--vuln|--kev|--signature|--policy|--sarif|--project-root|--store|--type)
+        --out|--pub|--pq-out|--pq-pub|--lms-out|--lms-pub|--xmss-out|--xmss-pub|--passphrase-file|--key|--pq-key|--lms-key|--xmss-key|--cdx|--spdx|--map|--binary|--ccdb|--build-log|--pkg-db|--rpm-manifest|--yocto-spdx|--vex|--vuln|--kev|--signature|--policy|--sarif|--project-root|--store|--type|--sig)
             if declare -F _filedir >/dev/null 2>&1; then
                 _filedir
             fi

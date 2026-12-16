@@ -14,6 +14,7 @@ void print_usage(void) {
     printf("  check    CI gate: structural + signature + KEV/VEX/OSV + policy\n");
     printf("  verify   Verify offline (detached Ed25519 or DSSE: Ed25519/ML-DSA-65/HSS-LMS/XMSS)\n");
     printf("  sign     Sign any file -> FILE.sig (Ed25519) + FILE.dsse.json\n");
+    printf("  dsse     DSSE PAE export and attach externally produced Ed25519 signatures (HSM)\n");
     printf("  diff     Compare two CycloneDX SBOMs [--fail-on-findings]\n");
     printf("  keygen   Generate Ed25519/ML-DSA-65/HSS-LMS/XMSS keypairs\n");
     printf("  docs     Generate technical-file/ skeleton\n");
@@ -27,6 +28,8 @@ void print_usage(void) {
     printf("  cra-kit verify sbom.cdx.json --pub pub.pem --signature sbom.cdx.json.sig\n");
     printf("  cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf --signature sbom.cdx.json.sig --pub pub.pem --kev kev.json\n");
     printf("  cra-kit check --sbom sbom.cdx.json --signature sbom.cdx.json.dsse.json --pub pub.pem --pq-pub pqpub.pem --min-signatures 2\n");
+    printf("  cra-kit dsse pae sbom.cdx.json --out sbom.pae   # HSM signs sbom.pae\n");
+    printf("  cra-kit dsse attach sbom.cdx.json --keyid <16hex> --sig sig.bin --pub pub.pem\n");
 }
 
 int main(int argc, char **argv) {
@@ -49,6 +52,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "keygen") == 0) return cmd_keygen(argc - 2, argv + 2);
     if (strcmp(cmd, "docs") == 0) return cmd_docs(argc - 2, argv + 2);
     if (strcmp(cmd, "cbom") == 0) return cmd_cbom(argc - 2, argv + 2);
+    if (strcmp(cmd, "dsse") == 0) return cmd_dsse(argc - 2, argv + 2);
     fprintf(stderr, "unknown command: %s\n", cmd);
     print_usage();
     return CRA_EXIT_USAGE;

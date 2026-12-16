@@ -12,12 +12,14 @@ firmware.elf + firmware.map + compile_commands.json + build.log
 - **Build-truth SBOM**: GNU ld/LLD, dedicated ARM armlink/Keil and IAR ILINK linker-map parsers; `compile_commands.json` and build-log ingest; ELF32/ELF64 little- and big-endian Build-ID plus `DT_NEEDED`, `RUNPATH`/`RPATH` and `.comment` producer metadata; optional `--elf-deps` DT_NEEDED components and dependency edges; link-trace pruning; deterministic CycloneDX 1.6 and SPDX 2.3 JSON; SHA-256/512 hashes; purl only for known vendored or package-owned identities, `NOASSERTION` otherwise.
 - **Package ownership enrichment**: dpkg/apk sysroot databases (`--pkg-db`), rpm manifests (`--rpm-manifest`) and Yocto SPDX 2.2/2.3 JSON (`--yocto-spdx`) add package version, purl, supplier and license to matched components.
 - **Signing and verification**: Ed25519 through vendored Monocypher (BSD-2-Clause / CC0-1.0), optional ML-DSA-65 through vendored PQClean (FIPS 204, CC0), and optional stateful hash-based HSS/LMS (vendored Cisco hash-sigs, BSD-3-Clause) and XMSS (vendored reference implementation, CC0, XMSS-SHA2_10_256); PKCS#8/SPKI and CRA-KIT PEM keys; encrypted private keys (Argon2id + XChaCha20-Poly1305); detached `.sig` and multi-signature DSSE envelopes with per-signature algorithm (`ed25519`, `ml-dsa-65`, `hss-lms`, `xmss`); threshold policies (`--min-signatures`); keyring directories with `revoked.txt` or a DSSE-signed revocation list; OpenSSL-interoperable for Ed25519.
+- **External HSM / PKCS#11 signing workflow**: `dsse pae` exports the DSSE pre-authentication encoding for a file and `dsse attach` assembles an envelope from an externally produced Ed25519 signature (optionally validating keyid and signature against `--pub`), so private keys can stay in an HSM or PKCS#11 token.
 - **CI gate (`check`)**: SBOM structure, binary hash binding, staleness, signature, VEX triage (CycloneDX VEX, OpenVEX, JSONL store), CISA KEV snapshot age/content, OSV-style package/ecosystem/version vulnerability matching (`--vuln`, with withdrawn-record skipping, severity reporting and percent-decoded purls), KEV resolution through OSV records when both are supplied, optional policy rules (`.crakit/policy.toml`: required evidence, signature thresholds, required signature algorithms, license allow/deny lists, KEV age limit), optional SARIF 2.1.0 output (`--sarif`). Missing evidence is reported as `skip`/`fail`, never as clean.
 - **VEX**: append-only triage store (`.crakit/vex.jsonl`) and CycloneDX VEX export.
+- **Offline snapshot helper**: optional stdlib-only `scripts/refresh_snapshots.py` builds deterministic `.crakit/vuln.json` / `.crakit/kev.json` snapshots (OSV API queries for SBOM purls, local OSV/KEV JSON merge, CISA KEV feed); the `cra-kit` binary itself makes no network requests.
 - **CBOM**: crypto token scan with quantum security levels.
 - **Technical File templates**: product description, STRIDE risk-assessment prompts, support-period statement, RFC 9116 `security.txt`, update procedure, PQC statement.
 - **SBOM diff**: added / removed / changed components between two CycloneDX SBOMs, comparing SHA-256, SHA-512, purl and license fields.
-- **Zero runtime dependencies**; stripped static builds for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu, schema-validated CycloneDX/SPDX output, reproducible builds, provenance attestations, libFuzzer targets, a 50kLOC performance benchmark, man page, shell completions and TGZ/DEB packaging.
+- **Zero runtime dependencies**; stripped static builds for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu, schema-validated CycloneDX/SPDX output, reproducible builds, provenance attestations, libFuzzer targets with nightly/weekly schedules and OSS-Fuzz project files, a 50kLOC performance benchmark, man page, shell completions and TGZ/DEB packaging.
 
 ## Quick start
 
@@ -38,6 +40,9 @@ cmake --build build
 ./build/cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf \
   --signature sbom.cdx.json.sig --pub pub.pem --vuln osv.json --strict
 ./build/cra-kit diff a.cdx.json b.cdx.json --fail-on-findings
+# Optional snapshot refresh helper (separate from the offline binary):
+python3 scripts/refresh_snapshots.py --sbom sbom.cdx.json --fetch-kev \
+  --osv-out .crakit/vuln.json --kev-out .crakit/kev.json
 ```
 
 ## Install
@@ -49,8 +54,9 @@ cmake --install build --prefix /usr/local
 ```
 
 The install step places the `cra-kit` binary, the `cra-kit(1)` man page
-(`docs/cra-kit.1`) and bash/zsh completions (`packaging/`) under the chosen
-prefix. Running `cpack` in the build directory produces TGZ/DEB packages.
+(`docs/cra-kit.1`), bash/zsh completions (`packaging/`) and the optional
+snapshot helper (`scripts/refresh_snapshots.py`) under the chosen prefix.
+Running `cpack` in the build directory produces TGZ/DEB packages.
 See `CHANGELOG.md` for release history.
 
 ## Docs

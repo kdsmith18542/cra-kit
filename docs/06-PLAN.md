@@ -1,6 +1,6 @@
 # 06 — Roadmap and Quality Gates
 
-## Current state (v1.2.0)
+## Current state (v1.3.0)
 
 Implemented and tested:
 
@@ -9,6 +9,8 @@ Implemented and tested:
 - `sbom`: build-truth SBOM from linker maps (native GNU ld/LLD, dedicated ARM armlink/Keil and IAR ILINK parsers, generic fallback), `compile_commands.json`, build log and ELF (ELF32/ELF64, little- and big-endian Build-ID plus `DT_NEEDED`, `RUNPATH`/`RPATH` and `.comment` metadata, and optional `--elf-deps` DT_NEEDED components/dependency edges); package ownership enrichment from dpkg/apk sysroot databases, rpm manifests and Yocto SPDX 2.2/2.3 JSON; deterministic CycloneDX 1.6 and SPDX 2.3 output; detached and multi-signature DSSE output with Ed25519, ML-DSA-65, HSS/LMS and XMSS.
 - `sign`: sign any file with one or more Ed25519 keys and optional ML-DSA-65, HSS/LMS and XMSS keys (detached Ed25519 + DSSE).
 - `verify`: offline verification of detached or DSSE signatures for all four algorithms; keyring directories with `revoked.txt` or DSSE-signed revocation lists; `--min-signatures` threshold; `--pq-pub`, `--lms-pub`, `--xmss-pub`.
+- `dsse`: external HSM/PKCS#11 signing workflow (`dsse pae` exports DSSE PAE bytes; `dsse attach` assembles a validated DSSE envelope from an externally produced Ed25519 signature).
+- Snapshot helper: optional stdlib-only `scripts/refresh_snapshots.py` builds deterministic `.crakit/vuln.json` and `.crakit/kev.json` snapshots from OSV API queries for SBOM purls, local OSV/KEV JSON and the CISA KEV feed, with atomic writes and offline merge modes.
 - `vex`: append-only triage store (`.crakit/vex.jsonl`), deterministic CycloneDX VEX export; `check` also accepts CycloneDX VEX and OpenVEX files.
 - `check`: structural SBOM verification, binary hash binding, signature verification with thresholds and revocation, VEX triage, CISA KEV snapshot age/content evaluation, OSV-style package/ecosystem/version matching (`--vuln`, with withdrawn-record skipping, severity reporting and percent-decoded purls), KEV resolution through OSV records, automatic discovery of `.crakit/kev.json` and `.crakit/vuln.json`, optional policy rules (`.crakit/policy.toml`: required evidence, signature thresholds, required algorithms, license allow/deny lists, KEV age limit), optional SARIF 2.1.0 output (`--sarif`).
 - `cbom`: crypto token scan with quantum-security levels.
@@ -18,21 +20,20 @@ Implemented and tested:
 
 ## Quality gates
 
-- Unit and integration tests: 27 ctest targets (Graph/SBOM parsing, Ed25519 RFC 8032 vectors, ML-DSA-65 KAT and roundtrip, HSS/LMS and XMSS KAT/state tests, SBOM/VEX/CBOM/DSSE/SPDX/OSV/revocation/diff/toolchain/multi-signature/SARIF/init/ML-DSA/encrypted keys/threshold/signed revocation/ecosystem/purl/KEV-through-OSV/OpenVEX/package ownership/Yocto import/Keil and IAR parsers/ELF metadata/policy rules/stateful signing/OSV maturity/diff enrichment, 50kLOC performance benchmark).
+- Unit and integration tests: 29 ctest targets (Graph/SBOM parsing, Ed25519 RFC 8032 vectors, ML-DSA-65 KAT and roundtrip, HSS/LMS and XMSS KAT/state tests, SBOM/VEX/CBOM/DSSE/SPDX/OSV/revocation/diff/toolchain/multi-signature/SARIF/init/ML-DSA/encrypted keys/threshold/signed revocation/ecosystem/purl/KEV-through-OSV/OpenVEX/package ownership/Yocto import/Keil and IAR parsers/ELF metadata/policy rules/stateful signing/OSV maturity/diff enrichment, snapshot helper, external DSSE/HSM workflow, 50kLOC performance benchmark).
 - Sanitizers: full suite under ASan and UBSan.
 - Static analysis: CodeQL on every push and pull request; zero open alerts (input readers open once then `fstat` the descriptor; vendored widening multiplications cast explicitly).
 - Format validation: emitted CycloneDX 1.6 and SPDX 2.3 outputs are validated in CI against the official CycloneDX 1.6 JSON schema (`jsonschema`) and `spdx-tools` with pinned dependencies (`requirements-ci.txt`).
 - Reproducibility: CI performs two clean builds and compares binary SHA-256 and generated CycloneDX/SPDX bytes.
 - Coverage: CI coverage job builds with `-DCRA_KIT_ENABLE_COVERAGE=ON` and enforces `gcovr --fail-under-line 50` (measured line coverage is about 84%).
-- Fuzzing: clang libFuzzer targets for the linker map parser (GNU/LLD, armlink, IAR, generic), vulnerability matcher and signature/DSSE parser, 60 seconds per target per CI run with committed seed corpora; nightly scheduled runs use 300 seconds per target and a weekly scheduled run uses 1800 seconds per target.
+- Fuzzing: clang libFuzzer targets for the linker map parser (GNU/LLD, armlink, IAR, generic), vulnerability matcher and signature/DSSE parser, 60 seconds per target per CI run with committed seed corpora; nightly scheduled runs use 300 seconds per target, a weekly scheduled run uses 1800 seconds per target, and OSS-Fuzz project files (`oss-fuzz/`) are validated by the CI fuzz workflow.
 - Performance: 50kLOC synthetic workload benchmark (400 sources/objects + linker map) asserts under 60 s and under 50 MB peak RSS.
 - Release: stripped static x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu builds; qemu-user smoke test; per-target self-SBOM (CycloneDX + SPDX) and self-CBOM; schema validation; build provenance attestation; assets attached to the GitHub release on tags.
 
 ## Roadmap
 
-- Offline CVE database refresh/snapshot tooling.
-- Hardware-backed key storage (HSM/PKCS#11) and state management for stateful signatures.
-- Continuous fuzzing integration (for example OSS-Fuzz) beyond the scheduled 1800 s weekly runs.
+- Direct in-process PKCS#11 provider integration and hardware-backed state storage for HSS/LMS and XMSS keys (external HSM Ed25519 signing is available via `dsse pae` / `dsse attach`; stateful state persistence is file-based with advisory locking).
+- Submit the OSS-Fuzz project files in `oss-fuzz/` upstream to google/oss-fuzz for continuous fuzzing on the OSS-Fuzz infrastructure.
 
 ## Success metrics
 

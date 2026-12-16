@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 1.2.0 LANGUAGES C)
+project(cra-kit VERSION 1.3.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -76,6 +76,7 @@ set(SOURCES
   src/cmd_diff.c
   src/cmd_vex.c
   src/cmd_cbom.c
+  src/cmd_dsse.c
   src/cmd_docs.c
   src/util.c
   src/map_gnu.c
@@ -238,6 +239,12 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME m18_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m18.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m19_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m19.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m20_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m20.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   if(EXISTS ${CMAKE_SOURCE_DIR}/tests/bench_perf.py)
     add_test(NAME perf_50kloc
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/bench_perf.py
@@ -252,6 +259,8 @@ install(FILES packaging/cra-kit.bash
         RENAME cra-kit)
 install(FILES packaging/_cra-kit
         DESTINATION ${CMAKE_INSTALL_DATADIR}/zsh/site-functions)
+install(PROGRAMS scripts/refresh_snapshots.py
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/cra-kit)
 
 # Packaging: TGZ release archives plus DEB when dpkg-deb is available.
 set(CPACK_PACKAGE_NAME "cra-kit")

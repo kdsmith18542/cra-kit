@@ -21,6 +21,7 @@ int cmd_diff(int argc, char **argv);
 int cmd_keygen(int argc, char **argv);
 int cmd_docs(int argc, char **argv);
 int cmd_cbom(int argc, char **argv);
+int cmd_dsse(int argc, char **argv);
 
 void print_usage(void);
 

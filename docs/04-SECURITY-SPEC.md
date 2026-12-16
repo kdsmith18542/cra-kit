@@ -19,7 +19,7 @@
 | Filesystem race | Evidence file replaced between size check and read, or non-regular file passed | Input readers open the file once, then `fstat` the opened descriptor and reject non-regular files and over-cap sizes; no `stat`-then-open check/use pairs |
 | Elevation of privilege (tool) | Crafted input causes memory corruption | No `exec`, bounded buffers, ASan/UBSan and libFuzzer in CI |
 | Supply chain (tool itself) | Compromised dependency | Zero runtime dependencies; vendored Monocypher 4.0.2, PQClean ML-DSA-65 (CC0), Cisco hash-sigs (BSD-3-Clause) and XMSS reference implementation (CC0) pinned; schema validation, reproducibility check, self-SBOM and build provenance on release |
-| Key compromise | Signing key disclosed | Key file permissions `0600`; optional passphrase encryption (Argon2id + XChaCha20-Poly1305); keyring revocation via `revoked.txt` or DSSE-signed `revoked.json.dsse.json`; warning to use HSM/KMS in production |
+| Key compromise | Signing key disclosed | Key file permissions `0600`; optional passphrase encryption (Argon2id + XChaCha20-Poly1305); keyring revocation via `revoked.txt` or DSSE-signed `revoked.json.dsse.json`; external HSM/PKCS#11 Ed25519 signing via `dsse pae` / `dsse attach` keeps private keys outside the tool; warning to use HSM/KMS in production |
 | Stateful signing key reuse | Backups rolled back, keys cloned, or concurrent signers reuse an HSS/LMS or XMSS index | Exclusive advisory `flock` on `<keyfile>.lock` held across load/sign/persist; updated state written atomically (fsync + rename + directory fsync) before output is written; fixed capacities (1024 HSS/LMS, 1023 XMSS); deployment warning to protect and back up state consistently |
 
 ## 4.3 Secure coding rules (C11)
@@ -43,16 +43,17 @@
 - Revocation: a keyring directory may contain legacy `revoked.txt`, or a DSSE-signed `revoked.json.dsse.json` verified with `revocation.pub.pem` (fail-closed if invalid). Revocation keyids apply to all signature algorithms. A signature that verifies only under a revoked key fails with exit code `4`.
 - Threshold: `--min-signatures N` requires N distinct valid non-revoked signatures in a DSSE envelope (e.g. `--min-signatures 2` with Ed25519 and ML-DSA-65 public keys for dual verification, or a policy `min_signatures` value).
 - Private keys are unencrypted unless `--passphrase-file` is used; production deployments should use an HSM/KMS or encrypted storage.
+- External HSM/PKCS#11 workflow (Ed25519): `dsse pae FILE` writes the DSSE pre-authentication encoding; an HSM or PKCS#11 tool signs those bytes; `dsse attach FILE --keyid HEX --sig SIGFILE --pub pub.pem` validates the keyid against the SPKI public key and verifies the signature over the PAE before writing the DSSE envelope. Without `--pub` the envelope is written unvalidated and the tool says so; `verify` should still be run. Stateful HSS/LMS and XMSS keys remain file-based (the stateful signing operation needs per-signature state persistence).
 
 ## 4.5 Operational security
 
-- Offline by default: no network calls in any command.
+- Offline by default: no network calls in any `cra-kit` command. The optional separate script `scripts/refresh_snapshots.py` (Python standard library only) is the only component that contacts OSV/CISA KEV endpoints; it uses HTTP timeouts, bounded retries, 64 MiB input/response caps, strict JSON validation and atomic output replacement, and the binary never invokes it.
 - Evidence files contain no absolute source paths, only base names and hashes.
 - Release artifacts are built in CI from tagged commits: stripped static binaries, schema-validated CycloneDX/SPDX output, build provenance attestations; CI verifies reproducible builds.
 
 ## 4.6 Assurance
 
 - Cryptography is delegated to vendored Monocypher for Ed25519/AEAD/Argon2, vendored PQClean for ML-DSA-65, vendored Cisco hash-sigs for HSS/LMS, and the vendored XMSS reference implementation for XMSS; SHA-256/512 are implemented in-tree and covered by known-answer vectors. Vendor patches are limited to build configuration, cast-only overflow-clarity changes and the XMSS SHA-2 binding to in-tree code, documented beside each vendor tree.
-- Test coverage includes RFC 8032 vectors, an ML-DSA-65 known-answer vector generated with an independent implementation, stateful HSS/LMS and XMSS roundtrip/tamper/state tests with an XMSS known-answer vector, tamper vectors, OpenSSL interoperability, encrypted keys, threshold and revocation policies, policy rules, package ownership/Yocto import, dedicated map parsers, exit-code behavior and deterministic output.
+- Test coverage includes RFC 8032 vectors, an ML-DSA-65 known-answer vector generated with an independent implementation, stateful HSS/LMS and XMSS roundtrip/tamper/state tests with an XMSS known-answer vector, tamper vectors, OpenSSL interoperability, encrypted keys, threshold and revocation policies, policy rules, package ownership/Yocto import, dedicated map parsers, external-signature DSSE workflows, snapshot helper network/failure/atomic-write behavior, exit-code behavior and deterministic output.
 - ASan/UBSan runs the full test suite; CodeQL runs on pushes and pull requests; release builds are static, stripped and smoke-tested per architecture.
 - See `docs/08-ASSURANCE.md` for details. CRA mapping is in `docs/07-COMPLIANCE-MATRIX.md`.
