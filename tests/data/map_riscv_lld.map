@@ -1,0 +1,9 @@
+VMA      LMA      Size Align Out     In      Symbol
+     80000000 80000000    1000     4 .text
+     80000000 80000000      40     4         build/start.o:(.text._start)
+     80000040 80000040      90     4         build/main.o:(.text.main)
+     800000d0 800000d0      60     4         build/vendor/libmavlink.a(mavlink.o):(.text.mavlink_send)
+     80000130 80000130     120     4         /opt/riscv/lib/libc.a(printf.o):(.text.printf)
+     80000250 80000250      30     4         /opt/riscv/lib/libgcc.a(_mulsi3.o):(.text.__mulsi3)
+     80001000 80001000     200     4 .rodata
+     80001000 80001000      80     4         build/main.o:(.rodata.str)

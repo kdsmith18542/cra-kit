@@ -4,7 +4,13 @@ Single-binary, offline-first compliance sidecar for small teams shipping C on MC
 
 > `firmware.elf + .map + build.log` → `sbom.cdx.json + vex.json + cbom.json + sigs`
 
-Status: **skeleton / pre-M1** — CLI parses, parsers are stubs. See `docs/`.
+Status: **M2 (build-truth SBOM)** — GNU/LLD map parsing with GC-sections
+pruning, `compile_commands.json` + build-log ingest, deterministic
+CycloneDX 1.6 output (identical inputs → identical bytes), SHA-256/512
+binary + component hashing, vendored-identity purls (unknown identity
+stays `NOASSERTION`, never fabricated), and a structural `check` CI
+gate. Still stubbed, failing closed: `vex`, `verify`/signing, `docs`,
+`cbom` (M3). See `docs/06-PLAN.md`.
 
 ## Quick start
 
@@ -13,9 +19,10 @@ cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build
 ./build/cra-kit --help
 ./build/cra-kit init
-./build/cra-kit sbom --map build/firmware.map --binary build/firmware.elf --cdx sbom.cdx.json
-./build/cra-kit check
-./build/cra-kit verify sbom.cdx.json --pub pubkey.pem --signature sbom.sig
+./build/cra-kit sbom --map build/firmware.map --ccdb build/compile_commands.json \
+  --binary build/firmware.elf --cdx sbom.cdx.json
+./build/cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf
+# verify/signing not implemented yet (fails closed, exit 4)
 ```
 
 ## Docs

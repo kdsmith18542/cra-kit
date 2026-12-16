@@ -4,6 +4,7 @@ build/
 *.a
 *.elf
 *.map
+!tests/data/*.map
 sbom.cdx.json
 sbom.spdx.json
 vex.json
