@@ -21,7 +21,7 @@ Creates the working skeleton: `.crakit/config.toml` (support period, SBOM format
 
 Options: `--map FILE`, `--ccdb FILE`, `--build-log FILE`, `--binary FILE`, `--cdx OUT` (default `sbom.cdx.json`), `--spdx OUT`, `--key PRIVATE.pem`. At least one input is required.
 
-- Components come from the linker map, `compile_commands.json` and build-log link tokens. When map or build-log data is present, `compile_commands.json` entries are pruned to linked translation units.
+- Components come from the linker map, `compile_commands.json` and build-log link tokens. GNU ld/LLD maps use the native parsers; other map formats (ARM armlink/Keil, IAR) are scanned for object/archive tokens. When map or build-log data is present, `compile_commands.json` entries are pruned to linked translation units.
 - Binary outputs include SHA-256 and SHA-512 of the artifact and the ELF Build-ID as a property.
 - Component hashes cover locatable object files or archive members. A purl is emitted only for an explicitly vendored identity (`vendor/<name>/<version>/`, `third_party/<name>-<version>/`, etc.); otherwise supplier and license are `NOASSERTION`.
 - `--cdx` emits CycloneDX 1.6 JSON. `--spdx` emits SPDX 2.3 JSON with packages, checksums, purl external references, and `DESCRIBES`/`DEPENDS_ON` relationships.

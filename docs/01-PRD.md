@@ -43,7 +43,7 @@ Package-manifest scanners miss what the linker actually pulled into `firmware.el
 
 ### Future work
 
-- Keil/IAR linker map parsers; dpkg/rpm/apk ownership enrichment; Yocto SPDX import.
+- Dedicated Keil/IAR linker map parsers; dpkg/rpm/apk ownership enrichment; Yocto SPDX import.
 - Optional dual signatures (Ed25519 + ML-DSA-65).
 - Policy/rule engine, CVE database refresh tooling.
 

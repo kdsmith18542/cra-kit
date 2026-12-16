@@ -28,8 +28,8 @@
 
 ## Known limitations
 
-- Linker map parsing supports GNU ld and LLD formats via shared heuristics; Keil and IAR maps are not parsed.
-- ELF Build-ID parsing supports little-endian ELF32/ELF64.
+- Linker map parsing uses native GNU ld/LLD parsers; ARM armlink (Keil) and IAR-style maps are handled by a generic object/archive token fallback.
+- ELF Build-ID parsing supports ELF32 and ELF64 in little- and big-endian byte order.
 - CISA KEV matching uses a product-name heuristic; precise matching is available through `--vuln` OSV-style records.
 - OSV parsing supports the subset needed for package name, versions and ranges; other OSV fields are ignored.
 - `diff` compares component name, version and SHA-256 only.

@@ -1,0 +1,26 @@
+ARM Linker, 6.21
+
+Memory Map of the image
+
+  Image Entry point : 0x08000131
+
+  Load Region LR_IROM1 (Base: 0x08000000, Size: 0x00000400, Max: 0x00080000, ABSOLUTE)
+
+    Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00000300, Max: 0x00080000, ABSOLUTE)
+
+    Exec Addr    Load Addr    Size         Type   Attr      Idx    E Section Name        Object
+
+    0x08000000   0x08000000   0x000000c0   Code   RO            1    RESET               startup.o
+    0x080000c0   0x080000c0   0x00000010   Code   RO           10    .text               main.o
+    0x080000d0   0x080000d0   0x00000020   Code   RO           12    .text               C:\Keil\ARM\lib\libc_nano.a(printf.o)
+    0x080000f0   0x080000f0   0x00000010   Code   RO           13    .text               libc_nano.a(malloc.o)
+
+    Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08000100, Size: 0x00000100, Max: 0x00010000, ABSOLUTE)
+
+    0x20000000   0x08000100   0x00000010   Data   RW            4    .data               driver.o
+    0x20000010   0x08000110   0x00000020   Zero   RW            5    .bss                driver.o
+
+Removing Unused input sections from the image.
+
+    Removing main.o(.text.dead), (4 bytes).
+    Removing libc_nano.a(printf.o), (2 bytes).

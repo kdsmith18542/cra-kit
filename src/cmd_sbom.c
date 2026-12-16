@@ -72,6 +72,20 @@ static void origin_str(int origins, char *out, size_t out_sz) {
     if (!out[0]) snprintf(out, out_sz, "unknown");
 }
 
+static int looks_gnu_map(const char *path) {
+    FILE *f = fopen(path, "r");
+    char buf[8192];
+    size_t n;
+    if (!f) return 1;
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return strstr(buf, "Linker script and memory map") != NULL ||
+           strstr(buf, "Archive member included") != NULL ||
+           strstr(buf, "Discarded input sections") != NULL ||
+           strstr(buf, "Memory Configuration") != NULL;
+}
+
 static void property(FILE *f, const char *name, const char *value, int *first) {
     fprintf(f, "%s{\"name\": ", *first ? "" : ", ");
     json_str(f, name);
@@ -124,6 +138,23 @@ int cmd_sbom(int argc, char **argv) {
             fprintf(stderr, "sbom: cannot parse map %s (missing, over 256MB cap, "
                             "over-long line, or too many components)\n", map);
             return CRA_EXIT_POLICY_FAIL;
+        }
+        if (!looks_gnu_map(map)) {
+            /* Non-GNU toolchain map (ARM armlink/Keil, IAR, etc.): merge
+             * the generic object/archive token scan with GNU heuristics. */
+            static cra_component_t extra[CRA_MAP_MAX_COMPONENTS];
+            size_t en = 0, i, k;
+            if (map_parse_generic(map, extra, CRA_MAP_MAX_COMPONENTS, &en) != 0) {
+                fprintf(stderr, "sbom: cannot parse map %s\n", map);
+                return CRA_EXIT_POLICY_FAIL;
+            }
+            for (i = 0; i < en; i++) {
+                int dup = 0;
+                for (k = 0; k < map_n; k++)
+                    if (strcmp(map_comps[k].name, extra[i].name) == 0) { dup = 1; break; }
+                if (!dup && map_n < CRA_MAP_MAX_COMPONENTS)
+                    map_comps[map_n++] = extra[i];
+            }
         }
         if (graph_add_map(&graph, map_comps, map_n) != 0) {
             fprintf(stderr, "sbom: component graph cap exceeded\n");
