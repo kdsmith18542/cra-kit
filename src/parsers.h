@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #ifndef PARSERS_H
 #define PARSERS_H
 #include <stddef.h>

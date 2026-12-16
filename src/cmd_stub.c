@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include <stdio.h>
 #include "cra.h"
 int cmd_vex(int argc, char **argv) {
