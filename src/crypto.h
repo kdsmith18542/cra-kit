@@ -50,7 +50,4 @@ void cra_sha512_hex(const void *data, size_t len, char out_hex[129]);
  */
 int cra_hash_file(const char *path, char sha256_hex[65], char sha512_hex[129]);
 
-/* Legacy skeleton entry point; returns -1 (not implemented). */
-int crypto_verify_skeleton(const char *payload, const char *sig);
-
 #endif

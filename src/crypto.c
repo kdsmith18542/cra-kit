@@ -10,7 +10,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "crypto.h"
-#include "parsers.h"
 
 #define CRA_HASH_FILE_CAP (1024ull * 1024ull * 1024ull)
 static const char HEX[] = "0123456789abcdef";
@@ -155,7 +154,3 @@ int cra_hash_file(const char *path, char sha256_hex[65], char sha512_hex[129]) {
     return 0;
 }
 
-int crypto_verify_skeleton(const char *payload, const char *sig) {
-    (void)payload; (void)sig;
-    return -1; /* signing/verify not implemented yet — fail closed */
-}

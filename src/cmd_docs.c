@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * cra-kit docs — Technical File skeleton (M3, docs/03 + docs/07).
+ * cra-kit docs — Technical File templates.
  * Templates only: clearly-marked TODO placeholders, never fabricated
  * compliance claims or test results. Refuses to overwrite existing
  * files without --force. Support period is read from
