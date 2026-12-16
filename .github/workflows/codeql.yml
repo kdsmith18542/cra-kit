@@ -1,0 +1,12 @@
+name: codeql
+on: [push, pull_request]
+permissions: { security-events: write, contents: read }
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with: { languages: c }
+      - run: cmake -S . -B build && cmake --build build -j
+      - uses: github/codeql-action/analyze@v3
