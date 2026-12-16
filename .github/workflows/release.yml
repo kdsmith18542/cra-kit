@@ -1,0 +1,37 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  static-musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: sudo apt-get update && sudo apt-get install -y musl-tools file
+      - name: build-static
+        run: |
+          CC=musl-gcc cmake -S . -B build-musl -DCMAKE_C_FLAGS="-static" -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build build-musl -j
+          file build-musl/cra-kit
+          ./build-musl/cra-kit version
+      - name: self-sbom
+        run: |
+          SOURCE_DATE_EPOCH=1797000000 ./build-musl/cra-kit sbom --ccdb build-musl/compile_commands.json --binary build-musl/cra-kit --cdx sbom.self.cdx.json
+          SOURCE_DATE_EPOCH=1797000000 ./build-musl/cra-kit cbom --project-root src --out cbom.self.json
+      - name: attest
+        uses: actions/attest-build-provenance@v2
+        with: { subject-path: "build-musl/cra-kit,sbom.self.cdx.json,cbom.self.json" }
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: cra-kit-musl
+          path: |
+            build-musl/cra-kit
+            sbom.self.cdx.json
+            cbom.self.json
