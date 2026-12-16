@@ -159,20 +159,44 @@ int cmd_sbom(int argc, char **argv) {
             return CRA_EXIT_POLICY_FAIL;
         }
         if (!looks_gnu_map(map)) {
-            /* Non-GNU toolchain map (ARM armlink/Keil, IAR, etc.): merge
-             * the generic object/archive token scan with GNU heuristics. */
+            /* Non-GNU toolchain map: use the dedicated format parser when
+             * it recognizes one (ARM armlink/Keil, IAR ILINK). If a
+             * dedicated parser finds zero components, fall back to the
+             * generic token scan as a safety net. Unknown formats keep
+             * the historical generic-merge behavior. */
             static cra_component_t extra[CRA_MAP_MAX_COMPONENTS];
             size_t en = 0, i, k;
-            if (map_parse_generic(map, extra, CRA_MAP_MAX_COMPONENTS, &en) != 0) {
-                fprintf(stderr, "sbom: cannot parse map %s\n", map);
-                return CRA_EXIT_POLICY_FAIL;
+            int dedicated = 0;
+            if (map_is_armlink(map)) {
+                if (map_parse_armlink(map, extra, CRA_MAP_MAX_COMPONENTS, &en) != 0) {
+                    fprintf(stderr, "sbom: cannot parse armlink map %s "
+                                    "(over-long line or too many components)\n", map);
+                    return CRA_EXIT_POLICY_FAIL;
+                }
+                dedicated = 1;
+            } else if (map_is_iar(map)) {
+                if (map_parse_iar(map, extra, CRA_MAP_MAX_COMPONENTS, &en) != 0) {
+                    fprintf(stderr, "sbom: cannot parse IAR map %s "
+                                    "(over-long line or too many components)\n", map);
+                    return CRA_EXIT_POLICY_FAIL;
+                }
+                dedicated = 1;
             }
-            for (i = 0; i < en; i++) {
-                int dup = 0;
-                for (k = 0; k < map_n; k++)
-                    if (strcmp(map_comps[k].name, extra[i].name) == 0) { dup = 1; break; }
-                if (!dup && map_n < CRA_MAP_MAX_COMPONENTS)
-                    map_comps[map_n++] = extra[i];
+            if (dedicated && en > 0) {
+                for (i = 0; i < en; i++) map_comps[i] = extra[i];
+                map_n = en;
+            } else {
+                if (map_parse_generic(map, extra, CRA_MAP_MAX_COMPONENTS, &en) != 0) {
+                    fprintf(stderr, "sbom: cannot parse map %s\n", map);
+                    return CRA_EXIT_POLICY_FAIL;
+                }
+                for (i = 0; i < en; i++) {
+                    int dup = 0;
+                    for (k = 0; k < map_n; k++)
+                        if (strcmp(map_comps[k].name, extra[i].name) == 0) { dup = 1; break; }
+                    if (!dup && map_n < CRA_MAP_MAX_COMPONENTS)
+                        map_comps[map_n++] = extra[i];
+                }
             }
         }
         if (graph_add_map(&graph, map_comps, map_n) != 0) {
@@ -203,6 +227,8 @@ int cmd_sbom(int argc, char **argv) {
     /* Binary: real file hashes + Build-ID property. Fail closed if a
      * binary was named but cannot be read/hashed. */
     char bin_sha256[65] = "", bin_sha512[129] = "", build_id[129] = "";
+    cra_elf_meta_t elfmeta;
+    memset(&elfmeta, 0, sizeof(elfmeta));
     if (binary) {
         if (cra_hash_file(binary, bin_sha256, bin_sha512) != 0) {
             fprintf(stderr, "sbom: cannot hash binary %s\n", binary);
@@ -210,6 +236,8 @@ int cmd_sbom(int argc, char **argv) {
         }
         if (elf_get_build_id(binary, build_id, sizeof(build_id)) != 0)
             build_id[0] = '\0'; /* non-ELF binary: hashes still valid */
+        if (elf_get_meta(binary, &elfmeta) != 0)
+            memset(&elfmeta, 0, sizeof(elfmeta));
     }
 
     char search_dir[CRA_PATH_MAX] = "";
@@ -250,6 +278,22 @@ int cmd_sbom(int argc, char **argv) {
     fprintf(f, ", \"properties\": [");
     int first = 1;
     if (build_id[0]) property(f, "cra:elf-build-id", build_id, &first);
+    if (elfmeta.needed_n > 0) {
+        char needed[CRA_ELF_META_MAX_NEEDED * CRA_ELF_NEEDED_MAX];
+        size_t used = 0;
+        needed[0] = '\0';
+        for (size_t i = 0; i < elfmeta.needed_n; i++) {
+            int w = snprintf(needed + used, sizeof(needed) - used, "%s%s",
+                             i ? "," : "", elfmeta.needed[i]);
+            if (w < 0 || (size_t)w >= sizeof(needed) - used) break;
+            used += (size_t)w;
+        }
+        if (needed[0]) property(f, "cra:elf-needed", needed, &first);
+    }
+    if (elfmeta.runpath[0])
+        property(f, "cra:elf-runpath", elfmeta.runpath, &first);
+    if (elfmeta.producer[0])
+        property(f, "cra:elf-producer", elfmeta.producer, &first);
     if (map) property(f, "cra:source-map", base_name(map), &first);
     if (ccdb) property(f, "cra:source-ccdb", base_name(ccdb), &first);
     if (buildlog) property(f, "cra:source-build-log", base_name(buildlog), &first);
