@@ -19,3 +19,5 @@ CTestTestfile.cmake
 _deps/
 !tests/corpus/map/*.map
 *.dsse.json
+__pycache__/
+*.pyc
