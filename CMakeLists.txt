@@ -37,6 +37,7 @@ set(SOURCES
   src/map_other.c
   src/elfread.c
   src/graph.c
+  src/pkgown.c
   src/ingest_cc.c
   src/crypto.c
   src/ed25519.c
@@ -159,6 +160,9 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m13_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m13.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m14_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m14.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m15_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m15.py

@@ -17,6 +17,7 @@
 #include "cra.h"
 #include "parsers.h"
 #include "graph.h"
+#include "pkgown.h"
 #include "ingest.h"
 #include "crypto.h"
 #include "ed25519.h"
@@ -98,8 +99,9 @@ static void property(FILE *f, const char *name, const char *value, int *first) {
 int cmd_sbom(int argc, char **argv) {
     const char *map = NULL, *binary = NULL, *cdx = "sbom.cdx.json";
     const char *ccdb = NULL, *buildlog = NULL, *spdx = NULL, *pqkey = NULL;
-    const char *keys[8];
-    int nkeys = 0;
+    const char *pkg_db = NULL, *rpm_manifest = NULL;
+    const char *keys[8], *yocto[8];
+    int nkeys = 0, nyocto = 0;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
         const char **dst = NULL;
@@ -115,16 +117,31 @@ int cmd_sbom(int argc, char **argv) {
             keys[nkeys++] = argv[++i];
             continue;
         }
+        if (strcmp(a, "--yocto-spdx") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "sbom: --yocto-spdx requires a value\n");
+                return CRA_EXIT_USAGE;
+            }
+            if (nyocto >= 8) {
+                fprintf(stderr, "sbom: at most 8 --yocto-spdx options\n");
+                return CRA_EXIT_USAGE;
+            }
+            yocto[nyocto++] = argv[++i];
+            continue;
+        }
         if (strcmp(a, "--map") == 0) dst = &map;
         else if (strcmp(a, "--binary") == 0) dst = &binary;
         else if (strcmp(a, "--cdx") == 0) dst = &cdx;
         else if (strcmp(a, "--spdx") == 0) dst = &spdx;
         else if (strcmp(a, "--ccdb") == 0) dst = &ccdb;
         else if (strcmp(a, "--build-log") == 0) dst = &buildlog;
+        else if (strcmp(a, "--pkg-db") == 0) dst = &pkg_db;
+        else if (strcmp(a, "--rpm-manifest") == 0) dst = &rpm_manifest;
         else if (strcmp(a, "--pq-key") == 0) dst = &pqkey;
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
-                   "[--build-log FILE] [--key key.pem]... [--pq-key pq.pem] "
+                   "[--build-log FILE] [--pkg-db DIR] [--rpm-manifest FILE] "
+                   "[--yocto-spdx FILE]... [--key key.pem]... [--pq-key pq.pem] "
                    "[--cdx OUT] [--spdx OUT]\n");
             return 0;
         } else {
@@ -240,6 +257,43 @@ int cmd_sbom(int argc, char **argv) {
             memset(&elfmeta, 0, sizeof(elfmeta));
     }
 
+    /* Ownership enrichment: explicit package metadata from dpkg/apk/rpm/
+     * Yocto SPDX input is matched to components before finalization so
+     * graph_finalize keeps the package purl and metadata. */
+    size_t owned = 0;
+    cra_pkgown_db_t own;
+    pkgown_init(&own);
+    if (pkg_db || rpm_manifest || nyocto > 0) {
+        int own_rc = 0;
+        if (pkg_db && pkgown_load_dir(&own, pkg_db) != 0) {
+            fprintf(stderr, "sbom: cannot load package db %s (missing/unreadable "
+                            "dpkg or apk db, malformed, or over cap)\n", pkg_db);
+            own_rc = -1;
+        }
+        if (!own_rc && rpm_manifest &&
+            pkgown_load_rpm_manifest(&own, rpm_manifest) != 0) {
+            fprintf(stderr, "sbom: cannot parse rpm manifest %s (malformed, "
+                            "empty, or over cap)\n", rpm_manifest);
+            own_rc = -1;
+        }
+        for (int i = 0; !own_rc && i < nyocto; i++) {
+            if (pkgown_load_yocto_spdx(&own, yocto[i]) != 0) {
+                fprintf(stderr, "sbom: cannot parse Yocto SPDX %s (unreadable, "
+                                "malformed, missing packages, or over cap)\n",
+                        yocto[i]);
+                own_rc = -1;
+            }
+        }
+        if (!own_rc && graph_apply_ownership(&graph, &own, &owned) != 0) {
+            fprintf(stderr, "sbom: package ownership enrichment failed\n");
+            own_rc = -1;
+        }
+        pkgown_free(&own);
+        if (own_rc != 0) return CRA_EXIT_POLICY_FAIL;
+    } else {
+        pkgown_free(&own);
+    }
+
     char search_dir[CRA_PATH_MAX] = "";
     if (map) dir_of(map, search_dir, sizeof(search_dir));
     else if (ccdb) dir_of(ccdb, search_dir, sizeof(search_dir));
@@ -311,8 +365,12 @@ int cmd_sbom(int argc, char **argv) {
             fprintf(f, ", \"version\": ");
             json_str(f, c->version);
         }
-        fprintf(f, ", \"supplier\": {\"name\": \"NOASSERTION\"}");
-        fprintf(f, ", \"licenses\": [{\"license\": {\"name\": \"NOASSERTION\"}}]");
+        fprintf(f, ", \"supplier\": {\"name\": ");
+        json_str(f, c->supplier[0] ? c->supplier : "NOASSERTION");
+        fprintf(f, "}");
+        fprintf(f, ", \"licenses\": [{\"license\": {\"name\": ");
+        json_str(f, c->license[0] ? c->license : "NOASSERTION");
+        fprintf(f, "}}]");
         if (c->sha256[0])
             fprintf(f, ", \"hashes\": [{\"alg\": \"SHA-256\", \"content\": \"%s\"}]", c->sha256);
         if (c->purl[0]) {
@@ -324,7 +382,17 @@ int cmd_sbom(int argc, char **argv) {
         char origin[64];
         origin_str(c->origins, origin, sizeof(origin));
         property(f, "cra:origin", origin, &pfirst);
-        property(f, "cra:identity", c->identity_known ? "known-vendored" : "unknown", &pfirst);
+        const char *identity_kind = "unknown";
+        if (c->identity_known) {
+            if (c->identity_source[0] &&
+                strcmp(c->identity_source, "vendored") != 0)
+                identity_kind = "known-package";
+            else
+                identity_kind = "known-vendored";
+        }
+        property(f, "cra:identity", identity_kind, &pfirst);
+        if (c->identity_source[0])
+            property(f, "cra:ownership", c->identity_source, &pfirst);
         property(f, "cra:hash-status", c->hash_status, &pfirst);
         if (c->archive[0]) property(f, "cra:archive", c->archive, &pfirst);
         if (c->member[0]) property(f, "cra:archive-member", c->member, &pfirst);
@@ -354,8 +422,8 @@ int cmd_sbom(int argc, char **argv) {
         if (graph.items[i].identity_known) known++;
     }
     printf("cra-kit sbom: map=%zu ccdb=%zu build-log=%zu components=%zu "
-           "(%zu hashed, %zu known-identity) binary=%s build-id=%s -> %s\n",
-           map_n, ccdb_entries, log_tokens, graph.n, hashed, known,
+           "(%zu hashed, %zu known-identity) owned=%zu binary=%s build-id=%s -> %s\n",
+           map_n, ccdb_entries, log_tokens, graph.n, hashed, known, owned,
            binary ? root_name : "(none)",
            build_id[0] ? build_id : "(none)", cdx);
 
@@ -395,11 +463,22 @@ int cmd_sbom(int argc, char **argv) {
                 fprintf(sf, ",\n      \"versionInfo\": ");
                 json_str(sf, c->version);
             }
+            const char *lic = (c->license[0] &&
+                               strcmp(c->license, "NOASSERTION") != 0)
+                                  ? c->license : "NOASSERTION";
             fprintf(sf, ",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n"
-                        "      \"licenseConcluded\": \"NOASSERTION\",\n"
-                        "      \"licenseDeclared\": \"NOASSERTION\",\n"
-                        "      \"copyrightText\": \"NOASSERTION\",\n"
-                        "      \"supplier\": \"NOASSERTION\"");
+                        "      \"licenseConcluded\": ");
+            json_str(sf, lic);
+            fprintf(sf, ",\n      \"licenseDeclared\": ");
+            json_str(sf, lic);
+            fprintf(sf, ",\n      \"copyrightText\": \"NOASSERTION\",\n      \"supplier\": ");
+            if (c->supplier[0] && strcmp(c->supplier, "NOASSERTION") != 0) {
+                char sup[300];
+                snprintf(sup, sizeof(sup), "Organization: %s", c->supplier);
+                json_str(sf, sup);
+            } else {
+                fprintf(sf, "\"NOASSERTION\"");
+            }
             if (c->sha256[0])
                 fprintf(sf, ",\n      \"checksums\": [{\"algorithm\": \"SHA256\", \"checksumValue\": \"%s\"}]",
                         c->sha256);

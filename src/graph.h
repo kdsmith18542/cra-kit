@@ -11,12 +11,16 @@
  * deterministic component graph.
  *
  * Identity honesty rule (docs/03): a component only gets a purl when
- * its identity is actually known — currently that means a vendored
- * source path carrying an explicit name+version
- * (vendor/<name>/<version>/..., third_party/<name>-<version>/...).
- * Everything else is identity=unknown with supplier/license
- * NOASSERTION and NO purl. We never fabricate a package identity
- * from an object filename.
+ * its identity is actually known. Known identities come from either a
+ * vendored source path carrying an explicit name+version
+ * (vendor/<name>/<version>/..., third_party/<name>-<version>/...) or
+ * explicit package ownership metadata matched from dpkg/apk/rpm/Yocto
+ * SPDX build inputs (identity_source records which). Everything else is
+ * identity=unknown with supplier/license NOASSERTION and NO purl. We
+ * never fabricate a package identity from an object filename. When a
+ * package ownership match exists it takes precedence over a vendored
+ * path-name guess because the package database/SPDX input is
+ * authoritative for the matched file.
  */
 
 #define CRA_GRAPH_MAX CRA_MAP_MAX_COMPONENTS
@@ -36,7 +40,10 @@ typedef struct {
     char path[CRA_PATH_MAX];           /* locatable path for hashing, or "" */
     char identity_name[256];           /* known package name, or "" */
     char version[128];                 /* known version, or "" */
-    char purl[768];                    /* pkg:generic/... or "" if unknown */
+    char purl[768];                    /* package purl, or "" if unknown */
+    char supplier[256];                /* package supplier, or "" (NOASSERTION) */
+    char license[128];                 /* package license, or "" (NOASSERTION) */
+    char identity_source[32];          /* vendored|dpkg|apk|rpm|yocto-spdx|"" */
     char sha256[65];                   /* hash of object/member bytes, or "" */
     char hash_status[64];              /* hashed-object | hashed-archive-member | unavailable-* */
     char bom_ref[160];

@@ -148,6 +148,7 @@ int graph_add_ccdb_entry(cra_graph_t *g, const char *source,
         if (graph_vendored_identity(source, nm, sizeof(nm), ver, sizeof(ver))) {
             copy_str(c->identity_name, sizeof(c->identity_name), nm);
             copy_str(c->version, sizeof(c->version), ver);
+            copy_str(c->identity_source, sizeof(c->identity_source), "vendored");
             c->identity_known = 1;
         }
     }
@@ -440,6 +441,18 @@ static int cmp_component(const void *a, const void *b) {
     return strcmp(x->source, y->source);
 }
 
+static void copy_identity_fields(cra_graph_component_t *dst,
+                                 const cra_graph_component_t *src) {
+    copy_str(dst->identity_name, sizeof(dst->identity_name), src->identity_name);
+    copy_str(dst->version, sizeof(dst->version), src->version);
+    copy_str(dst->purl, sizeof(dst->purl), src->purl);
+    copy_str(dst->supplier, sizeof(dst->supplier), src->supplier);
+    copy_str(dst->license, sizeof(dst->license), src->license);
+    copy_str(dst->identity_source, sizeof(dst->identity_source),
+             src->identity_source);
+    dst->identity_known = src->identity_known;
+}
+
 int graph_finalize(cra_graph_t *g, const char *search_dir) {
     if (g->n > 1) qsort(g->items, g->n, sizeof(*g->items), cmp_component);
     /* Merge exact duplicates (same name+archive+member) after sort. */
@@ -453,9 +466,30 @@ int graph_finalize(cra_graph_t *g, const char *search_dir) {
             if (!dst->path[0]) copy_str(dst->path, sizeof(dst->path), src->path);
             if (!dst->source[0]) copy_str(dst->source, sizeof(dst->source), src->source);
             if (!dst->identity_known && src->identity_known) {
-                copy_str(dst->identity_name, sizeof(dst->identity_name), src->identity_name);
-                copy_str(dst->version, sizeof(dst->version), src->version);
-                dst->identity_known = 1;
+                copy_identity_fields(dst, src);
+            } else if (dst->identity_known && src->identity_known &&
+                       strcmp(dst->identity_source, "vendored") == 0 &&
+                       src->identity_source[0] &&
+                       strcmp(src->identity_source, "vendored") != 0) {
+                /* Explicit package ownership beats a vendored path guess. */
+                copy_identity_fields(dst, src);
+            } else {
+                if (!dst->supplier[0] && src->supplier[0])
+                    copy_str(dst->supplier, sizeof(dst->supplier), src->supplier);
+                if (!dst->license[0] && src->license[0])
+                    copy_str(dst->license, sizeof(dst->license), src->license);
+                if (!dst->identity_source[0] && src->identity_source[0])
+                    copy_str(dst->identity_source, sizeof(dst->identity_source),
+                             src->identity_source);
+                if (!dst->purl[0] && src->purl[0]) {
+                    copy_str(dst->purl, sizeof(dst->purl), src->purl);
+                    if (src->identity_name[0])
+                        copy_str(dst->identity_name, sizeof(dst->identity_name),
+                                 src->identity_name);
+                    if (src->version[0])
+                        copy_str(dst->version, sizeof(dst->version), src->version);
+                    dst->identity_known = 1;
+                }
             }
             continue;
         }
@@ -466,7 +500,7 @@ int graph_finalize(cra_graph_t *g, const char *search_dir) {
 
     for (size_t i = 0; i < g->n; i++) {
         cra_graph_component_t *c = &g->items[i];
-        if (c->identity_known)
+        if (c->identity_known && !c->purl[0])
             graph_make_purl(c->identity_name, c->version, c->purl, sizeof(c->purl));
         hash_component(c, search_dir);
         /* Deterministic bom-ref from canonical identity string. This

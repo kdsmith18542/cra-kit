@@ -27,12 +27,16 @@ refs = [c["bom-ref"] for c in comps]
 assert len(refs) == len(set(refs)), f"duplicate bom-refs: {refs}"
 for c in comps:
     props = {p["name"]: p["value"] for p in c.get("properties", [])}
-    assert props.get("cra:identity") in ("known-vendored", "unknown"), c
+    assert props.get("cra:identity") in ("known-vendored", "known-package",
+                                         "unknown"), c
     if props["cra:identity"] == "unknown":
         assert "purl" not in c, f"unknown identity must not carry a purl: {c}"
         assert c["supplier"]["name"] == "NOASSERTION", c
-    else:
+    elif props["cra:identity"] == "known-vendored":
         assert c.get("purl", "").startswith("pkg:generic/"), c
+    else:
+        assert c.get("purl", "").startswith("pkg:"), c
+        assert props.get("cra:ownership"), c
     for h in c.get("hashes", []):
         assert h["alg"] == "SHA-256" and len(h["content"]) == 64, h
         int(h["content"], 16)
