@@ -11,8 +11,9 @@ export, CBOM crypto token scan, docs templates, `keygen` (Ed25519
 PKCS#8/SPKI PEM), `sbom --key` detached signatures, offline `verify`,
 `check` with signature verification and KEV-content matching against
 VEX triage (uncleared KEV match fails closed, exit 2). No external
-runtime dependencies; Ed25519 + SHA-2 implemented in-tree (not yet
-externally audited — see `docs/08-CRYPTO-REVIEW.md`).
+runtime dependencies; Ed25519 is vendored from Monocypher (audited
+upstream, BSD-2-Clause/CC0-1.0), SHA-2 in-tree — see
+`docs/08-ASSURANCE.md`.
 
 ## Quick start
 
@@ -42,6 +43,7 @@ cmake --build build
 - `docs/04-SECURITY-SPEC.md` — threat model
 - `docs/05-PQC-ASSESSMENT.md` — why Ed25519 now, agility for ML-DSA later
 - `docs/07-COMPLIANCE-MATRIX.md` — CRA mapping
+- `docs/08-ASSURANCE.md` — internal crypto assurance notes (no audit gate)
 
 ## License
 

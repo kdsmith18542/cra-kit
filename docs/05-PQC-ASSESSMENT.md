@@ -40,7 +40,7 @@ Bottom line: **No authority requires ML-DSA signatures on SBOMs in 2026-2027 for
 - No QKD, no custom PQC, no hybrid KEM in SBOM signatures themselves (signatures ≠ key exchange).
 - No dropping Ed25519 in v1.0 — would break `cosign`, `cyclonedx validate`, auditor interop.
 
-## 5.4 Verification checklist (auditor can re-run)
+## 5.4 Verification checklist (internal, reproducible)
 
 - [ ] `cbom.json` marks tool's own Ed25519 as `quantumLevel:0` with `migrate: ML-DSA`.
 - [ ] `verify` rejects alg-substitution (Ed25519 sig presented as ML-DSA).

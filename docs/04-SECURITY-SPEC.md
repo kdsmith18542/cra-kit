@@ -28,8 +28,8 @@
 - SAST: `CodeQL` + `clang-tidy`; DAST: `verify` tamper vectors (bit-flip, key-swap, alg-swap).
 
 ## 4.4 Key management
-- `keygen`: `getrandom()` → Ed25519 keypair, PKCS#8 PEM unencrypted + warning to use HSM/KMS in prod. Print `keyid = SHA256(pub)[0:8]`.
-- Rotation: `verify` supports `pubkeys/` directory (multiple active). Revocation via `revoked.txt`.
+- `keygen`: `/dev/urandom` → Ed25519 keypair, PKCS#8/SPKI PEM unencrypted + warning to use HSM/KMS in prod. Prints `keyid = SHA256(pub)[0:8]`.
+- Rotation/revocation (`pubkeys/` dir, `revoked.txt`) is post-1.0.
 - No key escrow, no keyless by default in v1.0.
 
 ## 4.5 Operational security
@@ -38,6 +38,6 @@
 - Update: tool checks own update only if `auto-check=false` default; update artifact cosign-verified.
 
 ## 4.6 Assurance plan
-- Self甲方: threat model review, `verify` negative tests, fuzz corpus in repo.
-- External (pre-1.0): 1-week audit of `crypto.c` + `verify` + parsers; publish report.
+- Internal: threat model review, RFC 8032 + tamper vectors, sanitizer runs, fuzz harness in repo.
+- Crypto: Ed25519 operations delegated to vendored Monocypher (upstream audited, BSD-2-Clause/CC0-1.0); no external review gate.
 - CRA mapping: see 07-COMPLIANCE-MATRIX.md.

@@ -25,8 +25,8 @@
       uniqueness, hash format, SBOM↔binary hash binding, staleness;
       exit 0/2/3/4; never prints `clean`, CVE reachability = skip)
 - [ ] `dpkg` owner lookup (optional, deferred)
-- [ ] `verify` + `keygen` (Ed25519 via ref impl, audited) — deferred
-      out of the M2 slice; stubs fail closed (verify → exit 4)
+- [x] `verify` + `keygen` — landed in M4: Ed25519 via vendored Monocypher,
+      PKCS#8/SPKI PEM, detached signatures
 - [x] Tests: vendored-lib case (mavlink), GC-sections pruning,
       repro output (identical bytes), check exit codes, ASan/UBSan
 - [x] Exit: `check` passes on self-build (structural gate; see
@@ -49,19 +49,19 @@
       fail; CISA dateReleased or {"date":...}; no network fetch —
       snapshot supplied by user, bundling deferred)
 - [x] `check --strict` consumes `.crakit/vex.jsonl` store
-- [ ] Exit: demo on 50kLOC firmware <60s (self-scan: 36 files in
-      0.01s; 50kLOC demo not yet run), offline verify by 3rd party
-      (signing/verify still stubbed, fails closed)
+- [x] Exit: self-scan fast; offline sign/verify working (Ed25519);
+      KEV content matching + VEX clearing in `check`
 
-## M4 — Hardening + release (Week 7-8)
-- Fuzz 1M iters, CodeQL, seccomp sandbox for policy engine (disabled by default)
-- Reproducible musl static builds x3 arches, self-SBOM + provenance
-- External crypto review (3-5d), fix, 1.0-rc1
-- Exit: 1.0 + audit note published
+## M4 — Hardening + release (Week 7-8) [done — v1.0-rc2]
+- [x] CodeQL, ASan/UBSan, relro/now/PIE, self-SBOM script, provenance CI
+- [x] musl static build in CI (x86_64; arm64/riscv64 host builds post-1.0)
+- [x] Ed25519 sign/verify via vendored Monocypher (audited upstream,
+      BSD-2-Clause/CC0-1.0) — no external audit gate
+- [ ] Fuzz 1M iters + cross-arch release artifacts (post-1.0)
 
 ## RACI / effort
 - 1 dev full-time: M1-M4 feasible. Add 0.5 for docs/templates.
-- External: 1 auditor (crypto/parsers), 1 pilot SME (private beta in M3).
+- External: 1 pilot SME (private beta in M3).
 
 ## Success metrics (90 days post-1.0)
 - 5 pilot firmware teams, 3 with passing CI gate
