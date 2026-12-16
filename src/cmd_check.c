@@ -437,9 +437,14 @@ int cmd_check(int argc, char **argv) {
     int sig_verified = 0;
     char sig_keyid[17] = "";
     if (signature && pub) {
-        if (cra_sig_verify_bytes(signature, pub, (const uint8_t *)json, sbom_len,
-                                 sig_keyid, sizeof sig_keyid) != 0) {
-            printf("check: FAIL — Ed25519 signature verification failed for %s\n", sbom);
+        int vrc = cra_sig_verify_bytes(signature, pub, (const uint8_t *)json, sbom_len,
+                                       sig_keyid, sizeof sig_keyid);
+        if (vrc != 0) {
+            if (vrc == -2)
+                printf("check: FAIL — signature on %s was made by a REVOKED key "
+                       "(listed in keyring revoked.txt)\n", sbom);
+            else
+                printf("check: FAIL — Ed25519 signature verification failed for %s\n", sbom);
             free(json);
             return CRA_EXIT_VERIFY_FAIL;
         }

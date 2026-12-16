@@ -12,7 +12,9 @@ void print_usage(void) {
     printf("  sbom     Build SBOM from map/binary/ccdb [--key key.pem] [--spdx file]\n");
     printf("  vex      Triage (add/list/export)\n");
     printf("  check    CI gate: structural + signature + KEV/VEX triage\n");
-    printf("  verify   Verify SBOM signature offline (Ed25519 detached or DSSE) [--pub pub.pem]\n");
+    printf("  verify   Verify signature offline (Ed25519 detached or DSSE) [--pub pub.pem|keyring-dir]\n");
+    printf("  sign     Sign any file -> FILE.sig + FILE.dsse.json\n");
+    printf("  diff     Compare two CycloneDX SBOMs [--fail-on-findings]\n");
     printf("  keygen   Generate Ed25519 keypair (PKCS#8/SPKI PEM)\n");
     printf("  docs     Generate technical-file/ skeleton\n");
     printf("  cbom     Crypto inventory scan\n");
@@ -41,6 +43,8 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "vex") == 0) return cmd_vex(argc - 2, argv + 2);
     if (strcmp(cmd, "check") == 0) return cmd_check(argc - 2, argv + 2);
     if (strcmp(cmd, "verify") == 0) return cmd_verify(argc - 2, argv + 2);
+    if (strcmp(cmd, "sign") == 0) return cmd_sign(argc - 2, argv + 2);
+    if (strcmp(cmd, "diff") == 0) return cmd_diff(argc - 2, argv + 2);
     if (strcmp(cmd, "keygen") == 0) return cmd_keygen(argc - 2, argv + 2);
     if (strcmp(cmd, "docs") == 0) return cmd_docs(argc - 2, argv + 2);
     if (strcmp(cmd, "cbom") == 0) return cmd_cbom(argc - 2, argv + 2);

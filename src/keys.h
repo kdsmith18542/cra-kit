@@ -39,8 +39,12 @@ int cra_dsse_write(const char *path, const char *payload_type,
 /* Verify `data` against a signature file: detached (hex or base64,
  * 64-byte Ed25519) or DSSE envelope JSON (detected by leading '{').
  * For DSSE, payloadType/payload must match `data` byte-for-byte.
- * Returns 0 on success, -1 on any failure. keyid_out (optional) gets
- * the 16-hex key id of the public key that verified. */
+ * `pubpath` may be a PEM public key file or a directory of PEM keys
+ * (key rotation) that may contain a `revoked.txt` (one keyid hex per
+ * line, '#' comments). Revoked keys are skipped.
+ * Returns 0 on success, -2 if the signature matches only a revoked key,
+ * -1 on any other failure. keyid_out (optional) gets the 16-hex key id
+ * of the public key that verified. */
 int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
                          const unsigned char *data, size_t len,
                          char *keyid_out, size_t keyid_sz);

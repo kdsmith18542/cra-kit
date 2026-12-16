@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 0.5.0 LANGUAGES C)
+project(cra-kit VERSION 0.6.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -16,6 +16,8 @@ set(SOURCES
   src/cmd_check.c
   src/cmd_keygen.c
   src/cmd_verify.c
+  src/cmd_sign.c
+  src/cmd_diff.c
   src/cmd_vex.c
   src/cmd_cbom.c
   src/cmd_docs.c
@@ -93,5 +95,8 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m6_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m6.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m7_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m7.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 endif()

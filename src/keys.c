@@ -390,30 +390,95 @@ static int load_pubkeys(const char *pubpath, uint8_t keys[][32], int cap) {
     return -1;
 }
 
+/* True if kid appears as a token in <dir>/revoked.txt (lines or tokens
+ * separated by whitespace; '#' starts a comment; case-insensitive). */
+static int is_revoked(const char *dir, const char *kid) {
+    char path[1200];
+    if (snprintf(path, sizeof path, "%s/revoked.txt", dir) >= (int)sizeof path) return 0;
+    size_t len = 0;
+    char *text = cra_read_file(path, 64 * 1024, &len);
+    if (!text) return 0;
+    int revoked = 0;
+    size_t klen = strlen(kid);
+    for (size_t i = 0; i + klen <= len; ) {
+        /* skip to first non-space */
+        while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' ||
+                           text[i] == '\n' || text[i] == ',')) i++;
+        if (i >= len) break;
+        if (text[i] == '#') { while (i < len && text[i] != '\n') i++; continue; }
+        size_t start = i;
+        while (i < len && text[i] != ' ' && text[i] != '\t' && text[i] != '\r' &&
+               text[i] != '\n' && text[i] != ',' && text[i] != '#') i++;
+        size_t tlen = i - start;
+        if (tlen == klen) {
+            size_t j = 0;
+            for (; j < klen; j++) {
+                char a = text[start + j], b = kid[j];
+                if (a >= 'A' && a <= 'F') a = (char)(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'F') b = (char)(b - 'A' + 'a');
+                if (a != b) break;
+            }
+            if (j == klen) { revoked = 1; break; }
+        }
+    }
+    free(text);
+    return revoked;
+}
+
 int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
                          const unsigned char *data, size_t len,
                          char *keyid_out, size_t keyid_sz) {
     uint8_t keys[64][32];
+    struct stat pst;
+    if (stat(pubpath, &pst) != 0) return -1;
     int nkeys = load_pubkeys(pubpath, keys, 64);
     if (nkeys < 1) return -1;
+    /* keyring dir: pubpath itself if dir, else the file's directory */
+    char revdir[1024];
+    if (S_ISDIR(pst.st_mode)) {
+        if (snprintf(revdir, sizeof revdir, "%s", pubpath) >= (int)sizeof revdir) return -1;
+    } else {
+        const char *slash = strrchr(pubpath, '/');
+        if (slash) {
+            size_t n = (size_t)(slash - pubpath);
+            if (n == 0) n = 1;
+            if (n >= sizeof revdir) return -1;
+            memcpy(revdir, pubpath, n);
+            revdir[n] = '\0';
+        } else {
+            snprintf(revdir, sizeof revdir, ".");
+        }
+    }
     size_t slen = 0;
     char *text = cra_read_file(sigpath, 300u * 1024u * 1024u, &slen);
     if (!text) return -1;
     const char *t = text;
     while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r') t++;
-    int matched = -1;
+    int matched = -1, revoked_match = 0;
     if (*t == '{') {
-        for (int k = 0; k < nkeys; k++)
-            if (verify_dsse(t, keys[k], data, len) == 0) { matched = k; break; }
+        for (int k = 0; k < nkeys; k++) {
+            if (verify_dsse(t, keys[k], data, len) != 0) continue;
+            char kid[17];
+            cra_keyid_hex(keys[k], kid);
+            if (is_revoked(revdir, kid)) { revoked_match = 1; continue; }
+            matched = k;
+            break;
+        }
     } else {
         uint8_t sig[64];
         if (cra_sig_load(sigpath, sig) == 0) {
-            for (int k = 0; k < nkeys; k++)
-                if (cra_ed25519_verify(data, len, keys[k], sig) == 0) { matched = k; break; }
+            for (int k = 0; k < nkeys; k++) {
+                if (cra_ed25519_verify(data, len, keys[k], sig) != 0) continue;
+                char kid[17];
+                cra_keyid_hex(keys[k], kid);
+                if (is_revoked(revdir, kid)) { revoked_match = 1; continue; }
+                matched = k;
+                break;
+            }
         }
     }
     free(text);
-    if (matched < 0) return -1;
+    if (matched < 0) return revoked_match ? -2 : -1;
     if (keyid_out && keyid_sz >= 17) {
         char kid[17];
         cra_keyid_hex(keys[matched], kid);

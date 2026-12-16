@@ -54,10 +54,15 @@ int cmd_verify(int argc, char **argv) {
         return CRA_EXIT_VERIFY_FAIL;
     }
     char keyid[17] = "";
-    if (cra_sig_verify_bytes(sigpath, pub, (const uint8_t *)data, len,
-                             keyid, sizeof keyid) != 0) {
-        printf("verify: FAIL — signature does not verify for %s "
-               "(detached hex/base64 or DSSE envelope; key or sig mismatch)\n", file);
+    int vrc = cra_sig_verify_bytes(sigpath, pub, (const uint8_t *)data, len,
+                                   keyid, sizeof keyid);
+    if (vrc != 0) {
+        if (vrc == -2)
+            printf("verify: FAIL — %s is signed by a REVOKED key "
+                   "(listed in keyring revoked.txt)\n", file);
+        else
+            printf("verify: FAIL — signature does not verify for %s "
+                   "(detached hex/base64 or DSSE envelope; key or sig mismatch)\n", file);
         free(data);
         return CRA_EXIT_VERIFY_FAIL;
     }

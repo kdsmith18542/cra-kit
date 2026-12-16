@@ -1,52 +1,66 @@
 # 02 — Architecture
 
 ## 2.1 System context
+
 ```
-[ C source + CMake/Make ] --> [ compiler (gcc/clang) ] --> [ firmware.elf + .map + build.log ]
-                                   |
-                                   v
-                          [ cra-kit (offline) ] --> sbom.cdx.json + vex.json + cbom.json + sigs
-                                   |
-                                   v
-                          [ CI gate / authority verify / customer ]
+[ C sources + build system ] -> [ compiler / linker ] -> firmware.elf + firmware.map + build.log
+                                                      |
+                                                      v
+                                        [ cra-kit (offline CLI) ]
+                                                      |
+              +-----------------+---------------------+------------------+
+              v                 v                     v                  v
+      sbom.cdx.json      sbom.spdx.json          vex.json / cbom.json   .sig / .dsse.json
+              |
+              v
+   [ CI gate / customer / authority verify ]
 ```
 
-No daemon, no network. Library + CLI in one repo. Language: C11.
+No daemon, no network. Language: C11. Single executable.
 
-## 2.2 Logical components
+## 2.2 Modules
 
-| Crate/Module | Responsibility | Key files |
+| Module | Responsibility | Files |
 |---|---|---|
-| `ingest` | Parse `compile_commands.json`, depfiles (`.d`), `build.log` link lines, `ar` lines | `ingest_cc.c`, `ingest_log.c` |
-| `mapparse` | GNU ld + lld map parsers → archive member → object → symbol | `map_gnu.c`, `map_lld.c` |
-| `elfread` | ELF: DT_NEEDED, RUNPATH, Build-ID, compiler comment, `.comment`, debug `DW_AT_producer` | `elf.c` (libelf, no exec) |
-| `normalize` | Merge to component graph, dedup, hash (SHA-256/512), purl generation | `graph.c` |
-| `vuln` | Offline match against bundled OSV/KEV snapshot; output `vex` skeleton | `match.c` |
-| `crypto` | Hash, sign, verify; crypto-agile provider interface | `crypto.c`, `crypto_ed25519.c`, `crypto_mldsa.c` (v1.1) |
-| `cbom` | Scan source for crypto use (OpenSSL/mbedTLS API names) → CycloneDX `cryptoProperties` + `nistQuantumSecurityLevel` | `cbom.c` |
-| `policy` | Optional libtcc rule engine: `allow_if()` in C, sandboxed | `policy_tcc.c` (sandboxed fork+seccomp) |
-| `docs` | Templates for Technical File, disclosure policy | `templates/` |
-| `cli` | `init/sbom/vex/check/verify/docs/diff` | `main.c` |
+| CLI | argument parsing and dispatch: `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff` | `main.c`, `cmd_*.c` |
+| Ingest | `compile_commands.json` parsing with link-trace pruning; build-log link tokens | `ingest_cc.c`, `ingest.h` |
+| Map parsers | GNU ld and LLD linker map parsing (bounded, streaming) | `map_gnu.c`, `map_lld.c`, `parsers.h` |
+| ELF reader | ELF header and `PT_NOTE`/`NT_GNU_BUILD_ID` extraction; no exec, read-only | `elfread.c` |
+| Graph | component dedup, deterministic ordering, archive-member and object hashing, vendored identity purls | `graph.c`, `graph.h` |
+| Hash | SHA-256 and SHA-512 (FIPS 180-4) | `crypto.c`, `crypto.h` |
+| Keys / signatures | Ed25519 wrapper over vendored Monocypher; PKCS#8/SPKI PEM; base64; detached and DSSE signatures; keyring and revocation | `ed25519.c`, `keys.c` |
+| Vulnerability data | OSV-style JSON parser and version-range matcher; CISA KEV and VEX evaluation | `vuln.c`, `cmd_check.c` |
+| CBOM | crypto API token scan with quantum-security levels | `cmd_cbom.c` |
+| Docs | Technical File and policy templates | `cmd_docs.c` |
+| Diff | compares component lists of two CycloneDX SBOMs | `cmd_diff.c` |
+| Vendor | Monocypher 4.0.2 Ed25519 implementation (BSD-2-Clause OR CC0-1.0) | `vendor/monocypher/` |
 
-## 2.3 Data flow (sbom)
-1. Load `compile_commands.json` → TU → flags, `-D`, `-I`, `-march/-mabi`.
-2. Load depfiles → header set per TU.
-3. Parse link line from `build.log -v` → objects + `-l` + `.a` order.
-4. Parse `.map` → which `.o` from which `.a` actually kept (GC-sections aware).
-5. Read ELF → confirm linked set + Build-ID + interpreter.
-6. Build graph → assign supplier (Debian `dpkg -S` if available, else `unknown` + NOASSERTION, never fake).
-7. Emit CycloneDX 1.6 JSON with CISA-2026 fields + externalRefs + hashes.
+## 2.3 SBOM data flow
+
+1. Load `compile_commands.json`: translation units, source paths, object hints.
+2. Parse `build.log`: linked objects and archives.
+3. Parse the linker map: archive members and objects kept by the linker.
+4. Read the ELF binary: Build-ID; compute SHA-256 and SHA-512 of the artifact.
+5. Build the component graph: deduplicate, hash locatable component bytes, assign purl only when vendored identity (name + version) is explicit; otherwise `NOASSERTION`.
+6. Emit deterministic CycloneDX 1.6 JSON and optionally SPDX 2.3 JSON.
+7. Optionally sign the CycloneDX output: detached hex signature and DSSE envelope.
 
 ## 2.4 Interfaces
-- CLI exit codes: 0 pass, 2 policy fail, 3 usage error, 4 verify fail.
-- JSON schemas pinned: CycloneDX 1.6 schema + VEX 1.0. All outputs `canonical JSON (JCS)` before signing.
-- DSSE envelope: `payloadType: application/vnd.cyclonedx+json`, dual sigs array (v1.1).
 
-## 2.5 Build & distribution
-- Primary: `zig cc` or `musl-gcc -static`, `-O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wl,-z,RelRO,-z,Now`.
-- Reproducible: `SOURCE_DATE_EPOCH`, sorted inputs, no timestamps in output except `metadata.timestamp` (explicit).
-- Targets: `x86_64-linux-musl`, `aarch64-linux-musl`, `riscv64-linux-musl`. No `glibc` dependency.
-- Self-SBOM: every release ships its own `sbom.cdx.json` + provenance (SLSA v1).
+- Exit codes: `0` pass, `2` policy failure / invalid evidence, `3` usage error, `4` signature verification failure.
+- Outputs: CycloneDX 1.6 JSON; SPDX 2.3 JSON; CycloneDX VEX 1.6 JSON; CBOM JSON.
+- DSSE: `payloadType` is `application/vnd.cyclonedx+json`, `application/spdx+json` or `application/octet-stream`; PAE format `DSSEv1`.
+- Determinism: no timestamps except the SPDX `creationInfo.created` date, which honours `SOURCE_DATE_EPOCH`; components sorted; identical inputs yield identical bytes.
 
-## 2.6 Performance budgets
-- <60s / 50kLOC, <50 MB RSS, no heap exec (`W^X`), streaming JSON writer, mmap ELF read-only.
+## 2.5 Build and distribution
+
+- Hardening flags: `-Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE`, `-Wl,-z,relro,-z,now,-z,noexecstack -pie`.
+- Reproducibility: `SOURCE_DATE_EPOCH`; sorted inputs; deterministic output.
+- Targets: static builds for `x86_64-linux-musl`, `aarch64-linux-gnu`, `riscv64-linux-gnu`. Cross builds are smoke-tested with `qemu-user` in CI.
+- Release artifacts: binary, self-SBOM and self-CBOM per target, plus build provenance attestation.
+
+## 2.6 Resource limits
+
+- Map and ELF inputs: 256 MB cap; build log and SBOM inputs: 64 MB cap; OSV file: 64 MB cap.
+- Component limits: up to 4096 map components, 2048 diff components, 4096 VEX pairs.
+- JSON parsing: bounded node pool and recursion depth in the vulnerability parser; streaming JSON writer for SBOM generation.
