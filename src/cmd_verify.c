@@ -1,32 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * cra-kit verify — offline Ed25519 detached-signature verification.
- * Valid: exit 0. Any failure (missing/invalid key, sig, bad signature,
- * missing args) is fail-closed exit 4.
+ * cra-kit verify — offline signature verification.
+ * Supports detached Ed25519 signatures and DSSE envelopes containing
+ * Ed25519 and/or ML-DSA-65 signatures. Exit 0 on success; any failure
+ * (missing/invalid key, sig, bad signature, revoked key, threshold not
+ * met, missing args) is fail-closed exit 4.
  */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include "cra.h"
-#include "ed25519.h"
 #include "keys.h"
 #include "util.h"
 
 #define VERIFY_CAP (256u * 1024u * 1024u)
 
 int cmd_verify(int argc, char **argv) {
-    const char *file = NULL, *pub = NULL, *sigpath = NULL;
+    const char *file = NULL, *pub = NULL, *sigpath = NULL, *pqpub = NULL;
+    int min_sigs = 1;
     char default_sig[1024];
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--pub") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "verify: --pub requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
             pub = argv[++i];
+        } else if (strcmp(argv[i], "--pq-pub") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "verify: --pq-pub requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
+            pqpub = argv[++i];
+        } else if (strcmp(argv[i], "--min-signatures") == 0) {
+            char *end = NULL;
+            long v;
+            if (i + 1 >= argc) { fprintf(stderr, "verify: --min-signatures requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
+            v = strtol(argv[++i], &end, 10);
+            if (!end || *end || v < 1 || v > 64) {
+                fprintf(stderr, "verify: --min-signatures must be 1..64\n");
+                return CRA_EXIT_VERIFY_FAIL;
+            }
+            min_sigs = (int)v;
         } else if (strcmp(argv[i], "--signature") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "verify: --signature requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
             sigpath = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: cra-kit verify FILE --pub pub.pem [--signature FILE.sig]\n");
+            printf("usage: cra-kit verify FILE --pub pub.pem|keyring [--pq-pub pqpub.pem]\n"
+                   "                       [--signature FILE.sig] [--min-signatures N]\n");
             return 0;
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "verify: unknown option %s\n", argv[i]);
@@ -35,12 +51,12 @@ int cmd_verify(int argc, char **argv) {
             file = argv[i];
         }
     }
-    if (!file || !pub) {
-        fprintf(stderr, "verify: need FILE and --pub pub.pem\n");
+    if (!file || (!pub && !pqpub)) {
+        fprintf(stderr, "verify: need FILE and --pub pub.pem (or --pq-pub)\n");
         return CRA_EXIT_VERIFY_FAIL;
     }
     if (!sigpath) {
-        if (snprintf(default_sig, sizeof(default_sig), "%s.sig", file) >= (int)sizeof(default_sig)) {
+        if (snprintf(default_sig, sizeof(default_sig), "%s.sig", file) >= (int)sizeof default_sig) {
             fprintf(stderr, "verify: path too long\n");
             return CRA_EXIT_VERIFY_FAIL;
         }
@@ -54,12 +70,15 @@ int cmd_verify(int argc, char **argv) {
         return CRA_EXIT_VERIFY_FAIL;
     }
     char keyid[17] = "";
-    int vrc = cra_sig_verify_bytes(sigpath, pub, (const uint8_t *)data, len,
-                                   keyid, sizeof keyid);
+    int valid = 0;
+    int vrc = cra_sig_verify_bytes_ex(sigpath, pub, pqpub, (const uint8_t *)data, len,
+                                      min_sigs, keyid, sizeof keyid, &valid);
     if (vrc != 0) {
         if (vrc == -2)
-            printf("verify: FAIL — %s is signed by a REVOKED key "
-                   "(listed in keyring revoked.txt)\n", file);
+            printf("verify: FAIL — %s is signed only by REVOKED key(s)\n", file);
+        else if (min_sigs > 1 && valid > 0)
+            printf("verify: FAIL — only %d valid signature(s) for %s; "
+                   "--min-signatures requires %d\n", valid, file, min_sigs);
         else
             printf("verify: FAIL — signature does not verify for %s "
                    "(detached hex/base64 or DSSE envelope; key or sig mismatch)\n", file);
@@ -67,6 +86,10 @@ int cmd_verify(int argc, char **argv) {
         return CRA_EXIT_VERIFY_FAIL;
     }
     free(data);
-    printf("verify: OK — %s signed by Ed25519 key %s\n", file, keyid);
+    if (min_sigs > 1 || valid > 1)
+        printf("verify: OK — %s has %d valid signature(s); first key %s\n",
+               file, valid, keyid);
+    else
+        printf("verify: OK — %s signed by key %s\n", file, keyid);
     return CRA_EXIT_PASS;
 }

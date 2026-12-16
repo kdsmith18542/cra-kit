@@ -3,6 +3,7 @@
 #define CRA_KEYS_H
 #include <stddef.h>
 #include <stdint.h>
+#include "mldsa.h"
 
 /* Random bytes from /dev/urandom. Returns 0 on success, -1 on error. */
 int cra_random_bytes(void *buf, size_t n);
@@ -12,14 +13,31 @@ int cra_random_bytes(void *buf, size_t n);
 int cra_b64_encode(const unsigned char *in, size_t n, char *out, size_t out_sz);
 int cra_b64_decode(const char *in, size_t n, unsigned char *out, size_t out_sz);
 
-/* Ed25519 keys as PEM: private = PKCS#8 (seed, 0600), public = SPKI. */
+/* Ed25519 keys as PEM: private = PKCS#8 (seed, 0600), public = SPKI.
+ * Private keys may optionally be passphrase-encrypted (Argon2id +
+ * XChaCha20-Poly1305); loading an encrypted key reads the passphrase
+ * from CRA_KIT_PASSPHRASE or CRA_KIT_PASSPHRASE_FILE. */
 int cra_key_save_private(const char *path, const uint8_t seed[32]);
+int cra_key_save_private_enc(const char *path, const uint8_t seed[32], const char *passphrase);
 int cra_key_save_public(const char *path, const uint8_t pk[32]);
 int cra_key_load_private(const char *path, uint8_t seed[32]);
 int cra_key_load_public(const char *path, uint8_t pk[32]);
 
 /* keyid = hex of first 8 bytes of SHA-256(public key). out[17]. */
+void cra_keyid_bytes(const uint8_t *data, size_t len, char out[17]);
 void cra_keyid_hex(const uint8_t pk[32], char out[17]);
+
+/* ML-DSA-65 key files (custom PEM labels, raw key bytes).
+ * Private file stores secret key || public key. Encrypted variant uses
+ * the same passphrase mechanism as Ed25519 keys. */
+int cra_mldsa_save_private(const char *path, const uint8_t sk[CRA_MLDSA_SK_BYTES],
+                           const uint8_t pk[CRA_MLDSA_PK_BYTES]);
+int cra_mldsa_save_private_enc(const char *path, const uint8_t sk[CRA_MLDSA_SK_BYTES],
+                               const uint8_t pk[CRA_MLDSA_PK_BYTES], const char *passphrase);
+int cra_mldsa_save_public(const char *path, const uint8_t pk[CRA_MLDSA_PK_BYTES]);
+int cra_mldsa_load_private(const char *path, uint8_t sk[CRA_MLDSA_SK_BYTES],
+                           uint8_t pk[CRA_MLDSA_PK_BYTES]);
+int cra_mldsa_load_public(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]);
 
 /* Detached signature file: 64-byte Ed25519 signature.
  * save writes 128 hex chars + newline. load accepts hex or base64. */
@@ -36,10 +54,15 @@ int cra_dsse_write(const char *path, const char *payload_type,
                    const unsigned char *payload, size_t payload_len,
                    const uint8_t pk[32], const uint8_t sk[64]);
 
-/* Sign FILE with one or more Ed25519 private key PEMs (1..8). Writes
- * FILE.sig (detached, first key) and FILE.dsse.json (one signature per
- * key over the same PAE). Returns 0 on success; keyid_out receives the
- * first key's id. */
+/* Sign FILE with one or more Ed25519 private key PEMs (1..8) and an
+ * optional ML-DSA-65 private key. Writes FILE.sig (detached Ed25519 from
+ * the first key) and FILE.dsse.json (one signature per key, with an
+ * "alg" field: ed25519 or ml-dsa-65). Returns 0 on success; keyid_out
+ * receives the first Ed25519 key's id. */
+int cra_sign_file_ex(const char *filepath, const char *payload_type,
+                     const char *const *keypaths, int nkeys,
+                     const char *pqkeypath,
+                     char *keyid_out, size_t keyid_sz);
 int cra_sign_file(const char *filepath, const char *payload_type,
                   const char *const *keypaths, int nkeys,
                   char *keyid_out, size_t keyid_sz);
@@ -47,12 +70,31 @@ int cra_sign_file(const char *filepath, const char *payload_type,
 /* Verify `data` against a signature file: detached (hex or base64,
  * 64-byte Ed25519) or DSSE envelope JSON (detected by leading '{').
  * For DSSE, payloadType/payload must match `data` byte-for-byte.
- * `pubpath` may be a PEM public key file or a directory of PEM keys
- * (key rotation) that may contain a `revoked.txt` (one keyid hex per
- * line, '#' comments). Revoked keys are skipped.
- * Returns 0 on success, -2 if the signature matches only a revoked key,
- * -1 on any other failure. keyid_out (optional) gets the 16-hex key id
- * of the public key that verified. */
+ *
+ * Trusted keys:
+ *  - pubpath: PEM Ed25519 public key file or directory of PEM keys.
+ *    A keyring directory may contain:
+ *      revoked.txt              legacy plain list of keyids
+ *      revoked.json.dsse.json   signed revocation list (DSSE, payload
+ *      revocation.pub.pem       {"revoked":["<keyid>",...]}), verified
+ *                               with this Ed25519 public key; if present
+ *                               but invalid, verification fails closed.
+ *  - pqpubpath (optional): ML-DSA-65 public key file; enables
+ *    verification of DSSE signatures with alg "ml-dsa-65".
+ *
+ * min_sigs: minimum number of distinct valid non-revoked signatures
+ * required (1 for normal verification; N for threshold policies; a
+ * detached signature can only ever count as 1).
+ * Returns 0 on success, -2 if the only matching signatures were made by
+ * revoked keys, -1 otherwise. keyid_out (optional) gets the keyid of the
+ * first valid signature; valid_count_out gets the number of valid
+ * signatures counted. */
+int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
+                            const char *pqpubpath,
+                            const unsigned char *data, size_t len,
+                            int min_sigs,
+                            char *keyid_out, size_t keyid_sz,
+                            int *valid_count_out);
 int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
                          const unsigned char *data, size_t len,
                          char *keyid_out, size_t keyid_sz);

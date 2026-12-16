@@ -11,36 +11,58 @@ typedef struct {
     int clears;
 } vex_pair_t;
 
-/*
- * Evaluate an offline OSV-style vulnerability file against SBOM
- * components. Supported inputs: a single OSV record object, a JSON
- * array of OSV records, or {"vulns":[ ... ]} / {"vulnerabilities":[ ... ]}.
- * Per record: id, aliases[], affected[].package.name,
- * affected[].versions[] (explicit) and affected[].ranges[].events[]
- * (introduced / fixed / last_affected) with a deterministic
- * version comparison.
- *
- * A matching component is cleared only by a VEX verdict that clears one
- * of the record's ids/aliases. Component with no version matching a
- * package name is treated as affected (fail-closed: cannot rule out).
- *
- * Prints per-match lines. Returns 0 on success (including matches),
- * -1 on unreadable/malformed file. Counts are returned via out params.
- */
 /* Optional per-match reporting callback: `failed` is 1 for an uncleared
  * match and 0 for a VEX-cleared match; `msg` ends with a newline. When
  * NULL, lines are printed to stdout directly. */
 typedef void (*vuln_report_fn)(void *ud, int failed, const char *msg);
 
+/*
+ * Evaluate an offline OSV-style vulnerability file against SBOM
+ * components. Supported inputs: a single OSV record object, a JSON
+ * array of OSV records, or {"vulns":[ ... ]} / {"vulnerabilities":[ ... ]}.
+ * Per record: id, aliases[], affected[].package.{name,ecosystem},
+ * affected[].versions[] (explicit) and affected[].ranges[].events[]
+ * (introduced / fixed / last_affected) with a deterministic version
+ * comparison.
+ *
+ * Matching: package name and component name/purl name; when the OSV
+ * package names an ecosystem with a known purl type, the component
+ * purl must have that type (ecosystem-aware). A missing component
+ * version falls back to the purl version; if neither is available the
+ * component is treated as affected (fail-closed: cannot rule out).
+ *
+ * A matching component is cleared only by a VEX verdict that clears one
+ * of the record's ids/aliases.
+ *
+ * Prints per-match lines via report/stdout. Returns 0 on success
+ * (including matches), -1 on unreadable/malformed file. Counts are
+ * returned via out params.
+ */
 int vuln_check_file(const char *vuln_path,
-                    char names[][200], char versions[][128],
+                    char names[][200], char versions[][128], char purls[][512],
                     const int *has_version, int ncomp,
                     const vex_pair_t *vex, int nvex,
                     int *out_entries, int *out_matched, int *out_failed,
                     vuln_report_fn report, void *report_ud);
 
+/*
+ * Resolve CISA KEV cveID entries through OSV-style records: only KEV
+ * CVEs that match an OSV record id/alias and an SBOM component
+ * (package/ecosystem/version as above) are reported, as
+ * "KEV <cve> (OSV <id>) ...". KEV entries without a matching OSV record
+ * are not flagged. kev_json is the KEV snapshot JSON text (already
+ * validated by the caller). Same report/return semantics as
+ * vuln_check_file.
+ */
+int vuln_check_kev_osv(const char *vuln_path, const char *kev_json,
+                       char names[][200], char versions[][128], char purls[][512],
+                       const int *has_version, int ncomp,
+                       const vex_pair_t *vex, int nvex,
+                       int *out_entries, int *out_matched, int *out_failed,
+                       vuln_report_fn report, void *report_ud);
+
 /* Deterministic version comparison (numeric runs numerically, alpha
- * runs case-insensitively). Returns <0, 0, >0. Exposed for tests. */
+ * runs case-insensitively). Returns <0, 0, >0. */
 int cra_vercmp(const char *a, const char *b);
 
 #endif

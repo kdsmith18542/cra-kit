@@ -97,7 +97,7 @@ static void property(FILE *f, const char *name, const char *value, int *first) {
 
 int cmd_sbom(int argc, char **argv) {
     const char *map = NULL, *binary = NULL, *cdx = "sbom.cdx.json";
-    const char *ccdb = NULL, *buildlog = NULL, *spdx = NULL;
+    const char *ccdb = NULL, *buildlog = NULL, *spdx = NULL, *pqkey = NULL;
     const char *keys[8];
     int nkeys = 0;
     for (int i = 0; i < argc; i++) {
@@ -121,9 +121,11 @@ int cmd_sbom(int argc, char **argv) {
         else if (strcmp(a, "--spdx") == 0) dst = &spdx;
         else if (strcmp(a, "--ccdb") == 0) dst = &ccdb;
         else if (strcmp(a, "--build-log") == 0) dst = &buildlog;
+        else if (strcmp(a, "--pq-key") == 0) dst = &pqkey;
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
-                   "[--build-log FILE] [--key key.pem]... [--cdx OUT] [--spdx OUT]\n");
+                   "[--build-log FILE] [--key key.pem]... [--pq-key pq.pem] "
+                   "[--cdx OUT] [--spdx OUT]\n");
             return 0;
         } else {
             fprintf(stderr, "sbom: unknown option %s\n", a);
@@ -137,6 +139,10 @@ int cmd_sbom(int argc, char **argv) {
     }
     if (!map && !ccdb && !buildlog && !binary) {
         fprintf(stderr, "sbom: at least one of --map/--ccdb/--build-log/--binary is required\n");
+        return CRA_EXIT_USAGE;
+    }
+    if (pqkey && nkeys == 0) {
+        fprintf(stderr, "sbom: --pq-key requires at least one Ed25519 --key\n");
         return CRA_EXIT_USAGE;
     }
 
@@ -381,23 +387,26 @@ int cmd_sbom(int argc, char **argv) {
      * <file>.dsse.json (one signature per key). */
     if (nkeys > 0) {
         char keyid[17] = "";
-        if (cra_sign_file(cdx, "application/vnd.cyclonedx+json", keys, nkeys,
-                          keyid, sizeof keyid) != 0) {
+        int total = nkeys + (pqkey ? 1 : 0);
+        if (cra_sign_file_ex(cdx, "application/vnd.cyclonedx+json", keys, nkeys,
+                             pqkey, keyid, sizeof keyid) != 0) {
             fprintf(stderr, "sbom: signing %s failed\n", cdx);
             return CRA_EXIT_POLICY_FAIL;
         }
         printf("signed: %s.sig (Ed25519 key %s)\n", cdx, keyid);
-        printf("dsse: %s.dsse.json (%d signature%s, Ed25519 key %s)\n",
-               cdx, nkeys, nkeys == 1 ? "" : "s", keyid);
+        printf("dsse: %s.dsse.json (%d signature%s%s, Ed25519 key %s)\n",
+               cdx, total, total == 1 ? "" : "s",
+               pqkey ? " incl. ML-DSA-65" : "", keyid);
         if (spdx) {
-            if (cra_sign_file(spdx, "application/spdx+json", keys, nkeys,
-                              keyid, sizeof keyid) != 0) {
+            if (cra_sign_file_ex(spdx, "application/spdx+json", keys, nkeys,
+                                 pqkey, keyid, sizeof keyid) != 0) {
                 fprintf(stderr, "sbom: signing %s failed\n", spdx);
                 return CRA_EXIT_POLICY_FAIL;
             }
             printf("signed: %s.sig (Ed25519 key %s)\n", spdx, keyid);
-            printf("dsse: %s.dsse.json (%d signature%s, Ed25519 key %s)\n",
-                   spdx, nkeys, nkeys == 1 ? "" : "s", keyid);
+            printf("dsse: %s.dsse.json (%d signature%s%s, Ed25519 key %s)\n",
+                   spdx, total, total == 1 ? "" : "s",
+                   pqkey ? " incl. ML-DSA-65" : "", keyid);
         }
     }
     return 0;

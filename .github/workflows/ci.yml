@@ -15,3 +15,45 @@ jobs:
         run: |
           ./build/cra-kit version
           ./build/cra-kit init --help || true
+      - name: format-validator-deps
+        run: |
+          python3 -m venv /tmp/cra-kit-validate-venv
+          /tmp/cra-kit-validate-venv/bin/pip install --quiet jsonschema spdx-tools
+      - name: validate-formats
+        run: |
+          mkdir -p /tmp/cra-kit-formats
+          SOURCE_DATE_EPOCH=1797000000 ./build/cra-kit sbom \
+            --map tests/data/map_arm_gcc.map \
+            --binary ./build/cra-kit \
+            --cdx /tmp/cra-kit-formats/sample.cdx.json \
+            --spdx /tmp/cra-kit-formats/sample.spdx.json
+          /tmp/cra-kit-validate-venv/bin/python tests/validate_formats.py \
+            --cdx /tmp/cra-kit-formats/sample.cdx.json \
+            --spdx /tmp/cra-kit-formats/sample.spdx.json
+      - name: reproducibility
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH=1797000000
+          rm -rf /tmp/cra-kit-repro-a /tmp/cra-kit-repro-b /tmp/cra-kit-repro-out-a /tmp/cra-kit-repro-out-b
+          cmake -S . -B /tmp/cra-kit-repro-a -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build /tmp/cra-kit-repro-a -j
+          cmake -S . -B /tmp/cra-kit-repro-b -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build /tmp/cra-kit-repro-b -j
+          sha256sum /tmp/cra-kit-repro-a/cra-kit /tmp/cra-kit-repro-b/cra-kit
+          test "$(sha256sum /tmp/cra-kit-repro-a/cra-kit | cut -d' ' -f1)" = "$(sha256sum /tmp/cra-kit-repro-b/cra-kit | cut -d' ' -f1)"
+          cmp /tmp/cra-kit-repro-a/cra-kit /tmp/cra-kit-repro-b/cra-kit
+          mkdir -p /tmp/cra-kit-repro-out-a /tmp/cra-kit-repro-out-b
+          /tmp/cra-kit-repro-a/cra-kit sbom \
+            --map tests/data/map_arm_gcc.map \
+            --binary /tmp/cra-kit-repro-a/cra-kit \
+            --cdx /tmp/cra-kit-repro-out-a/sbom.cdx.json \
+            --spdx /tmp/cra-kit-repro-out-a/sbom.spdx.json
+          /tmp/cra-kit-repro-b/cra-kit sbom \
+            --map tests/data/map_arm_gcc.map \
+            --binary /tmp/cra-kit-repro-b/cra-kit \
+            --cdx /tmp/cra-kit-repro-out-b/sbom.cdx.json \
+            --spdx /tmp/cra-kit-repro-out-b/sbom.spdx.json
+          sha256sum /tmp/cra-kit-repro-out-a/sbom.cdx.json /tmp/cra-kit-repro-out-b/sbom.cdx.json
+          cmp /tmp/cra-kit-repro-out-a/sbom.cdx.json /tmp/cra-kit-repro-out-b/sbom.cdx.json
+          sha256sum /tmp/cra-kit-repro-out-a/sbom.spdx.json /tmp/cra-kit-repro-out-b/sbom.spdx.json
+          cmp /tmp/cra-kit-repro-out-a/sbom.spdx.json /tmp/cra-kit-repro-out-b/sbom.spdx.json

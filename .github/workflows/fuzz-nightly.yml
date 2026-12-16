@@ -16,6 +16,9 @@ jobs:
           - name: vuln
             args: "tests/fuzz_vuln.c src/vuln.c src/util.c"
             corpus: "tests/corpus/vuln"
+          - name: sig
+            args: "tests/fuzz_sig.c src/keys.c src/ed25519.c src/mldsa.c src/crypto.c src/util.c vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c vendor/pqclean/ml-dsa-65/ntt.c vendor/pqclean/ml-dsa-65/packing.c vendor/pqclean/ml-dsa-65/poly.c vendor/pqclean/ml-dsa-65/polyvec.c vendor/pqclean/ml-dsa-65/reduce.c vendor/pqclean/ml-dsa-65/rounding.c vendor/pqclean/ml-dsa-65/sign.c vendor/pqclean/ml-dsa-65/symmetric-shake.c vendor/pqclean/common/fips202.c vendor/pqclean/common/randombytes.c"
+            corpus: "tests/corpus/sig"
     steps:
       - uses: actions/checkout@v4
       - name: install clang
@@ -23,5 +26,5 @@ jobs:
       - name: fuzz ${{ matrix.name }} (300s)
         run: |
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
-            -Isrc ${{ matrix.args }} -o /tmp/fuzz_${{ matrix.name }}
+            -Isrc -Ivendor/monocypher -Ivendor/pqclean/ml-dsa-65 -Ivendor/pqclean/common ${{ matrix.args }} -o /tmp/fuzz_${{ matrix.name }}
           /tmp/fuzz_${{ matrix.name }} -max_total_time=300 -timeout=5 ${{ matrix.corpus }}

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 0.9.0 LANGUAGES C)
+project(cra-kit VERSION 1.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -31,13 +31,25 @@ set(SOURCES
   src/crypto.c
   src/ed25519.c
   src/keys.c
+  src/mldsa.c
   src/vuln.c
   vendor/monocypher/monocypher.c
   vendor/monocypher/monocypher-ed25519.c
+  vendor/pqclean/ml-dsa-65/ntt.c
+  vendor/pqclean/ml-dsa-65/packing.c
+  vendor/pqclean/ml-dsa-65/poly.c
+  vendor/pqclean/ml-dsa-65/polyvec.c
+  vendor/pqclean/ml-dsa-65/reduce.c
+  vendor/pqclean/ml-dsa-65/rounding.c
+  vendor/pqclean/ml-dsa-65/sign.c
+  vendor/pqclean/ml-dsa-65/symmetric-shake.c
+  vendor/pqclean/common/fips202.c
+  vendor/pqclean/common/randombytes.c
 )
 
 add_executable(cra-kit ${SOURCES})
-target_include_directories(cra-kit PRIVATE src include vendor/monocypher)
+target_include_directories(cra-kit PRIVATE src include vendor/monocypher
+  vendor/pqclean/ml-dsa-65 vendor/pqclean/common)
 
 # Reproducible: no build timestamp in binary
 target_compile_definitions(cra-kit PRIVATE CRA_KIT_VERSION="${PROJECT_VERSION}")
@@ -70,6 +82,25 @@ add_executable(test_ed25519
 )
 target_include_directories(test_ed25519 PRIVATE src vendor/monocypher)
 add_test(NAME unit_ed25519 COMMAND test_ed25519)
+
+# Unit tests: ML-DSA-65 KAT + roundtrip
+add_executable(test_mldsa
+  tests/test_mldsa.c
+  src/mldsa.c
+  vendor/pqclean/ml-dsa-65/ntt.c
+  vendor/pqclean/ml-dsa-65/packing.c
+  vendor/pqclean/ml-dsa-65/poly.c
+  vendor/pqclean/ml-dsa-65/polyvec.c
+  vendor/pqclean/ml-dsa-65/reduce.c
+  vendor/pqclean/ml-dsa-65/rounding.c
+  vendor/pqclean/ml-dsa-65/sign.c
+  vendor/pqclean/ml-dsa-65/symmetric-shake.c
+  vendor/pqclean/common/fips202.c
+  vendor/pqclean/common/randombytes.c
+)
+target_include_directories(test_mldsa PRIVATE src
+  vendor/pqclean/ml-dsa-65 vendor/pqclean/common)
+add_test(NAME unit_mldsa COMMAND test_mldsa ${CMAKE_SOURCE_DIR}/tests/data)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -109,4 +140,18 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME m10_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m10.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m11_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m11.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m12_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m12.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m13_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m13.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  if(EXISTS ${CMAKE_SOURCE_DIR}/tests/bench_perf.py)
+    add_test(NAME perf_50kloc
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/bench_perf.py
+              $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  endif()
 endif()

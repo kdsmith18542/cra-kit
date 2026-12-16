@@ -28,20 +28,29 @@ jobs:
       - name: deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools file gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
+          sudo apt-get install -y musl-tools file gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user python3 python3-venv
       - name: build-static
         run: |
-          CC=${{ matrix.cc }} cmake -S . -B build -DCMAKE_C_FLAGS="-static" -DCMAKE_EXE_LINKER_FLAGS="-static"
+          CC=${{ matrix.cc }} cmake -S . -B build -DCMAKE_C_FLAGS="-static" -DCMAKE_EXE_LINKER_FLAGS="-static -s"
           cmake --build build -j
           file build/cra-kit
+          file build/cra-kit | grep -q 'stripped'
           ${{ matrix.runner }} ./build/cra-kit version
       - name: self-sbom
         run: |
           mkdir -p dist
           NAME=${{ matrix.name }}
           cp build/cra-kit "dist/cra-kit-${NAME}"
-          SOURCE_DATE_EPOCH=1797000000 ${{ matrix.runner }} ./build/cra-kit sbom --ccdb build/compile_commands.json --binary build/cra-kit --cdx "dist/sbom.self-${NAME}.cdx.json"
+          SOURCE_DATE_EPOCH=1797000000 ${{ matrix.runner }} ./build/cra-kit sbom --ccdb build/compile_commands.json --binary build/cra-kit --cdx "dist/sbom.self-${NAME}.cdx.json" --spdx "dist/sbom.self-${NAME}.spdx.json"
           SOURCE_DATE_EPOCH=1797000000 ${{ matrix.runner }} ./build/cra-kit cbom --project-root src --out "dist/cbom.self-${NAME}.json"
+      - name: validate-sbom
+        run: |
+          python3 -m venv /tmp/cra-kit-validate-venv
+          /tmp/cra-kit-validate-venv/bin/pip install --quiet jsonschema spdx-tools
+          NAME=${{ matrix.name }}
+          /tmp/cra-kit-validate-venv/bin/python tests/validate_formats.py \
+            --cdx "dist/sbom.self-${NAME}.cdx.json" \
+            --spdx "dist/sbom.self-${NAME}.spdx.json"
       - name: attest
         uses: actions/attest-build-provenance@v2
         with:

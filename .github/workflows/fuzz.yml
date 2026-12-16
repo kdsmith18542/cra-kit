@@ -20,3 +20,16 @@ jobs:
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
             -Isrc tests/fuzz_vuln.c src/vuln.c src/util.c -o /tmp/fuzz_vuln
           /tmp/fuzz_vuln -max_total_time=60 -timeout=5 tests/corpus/vuln
+      - name: fuzz signature parsing (60s)
+        run: |
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -Isrc -Ivendor/monocypher -Ivendor/pqclean/ml-dsa-65 -Ivendor/pqclean/common \
+            tests/fuzz_sig.c src/keys.c src/ed25519.c src/mldsa.c src/crypto.c src/util.c \
+            vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c \
+            vendor/pqclean/ml-dsa-65/ntt.c vendor/pqclean/ml-dsa-65/packing.c \
+            vendor/pqclean/ml-dsa-65/poly.c vendor/pqclean/ml-dsa-65/polyvec.c \
+            vendor/pqclean/ml-dsa-65/reduce.c vendor/pqclean/ml-dsa-65/rounding.c \
+            vendor/pqclean/ml-dsa-65/sign.c vendor/pqclean/ml-dsa-65/symmetric-shake.c \
+            vendor/pqclean/common/fips202.c vendor/pqclean/common/randombytes.c \
+            -o /tmp/fuzz_sig
+          /tmp/fuzz_sig -max_total_time=60 -timeout=5 tests/corpus/sig

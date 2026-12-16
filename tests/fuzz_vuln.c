@@ -27,10 +27,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size) fwrite(data, 1, size, f);
     fclose(f);
 
-    char names[4][200], versions[4][128];
+    char names[4][200], versions[4][128], purls[4][512];
     int has[4] = {0, 0, 0, 0};
     memset(names, 0, sizeof names);
     memset(versions, 0, sizeof versions);
+    memset(purls, 0, sizeof purls);
     snprintf(names[0], sizeof names[0], "mavlink");
     snprintf(versions[0], sizeof versions[0], "2.0.0");
     has[0] = 1;
@@ -43,7 +44,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     vex[1].clears = 0;
 
     int e, m, failed;
-    vuln_check_file(path, names, versions, has, 2, vex, 2, &e, &m, &failed, NULL, NULL);
+    vuln_check_file(path, names, versions, purls, has, 2, vex, 2, &e, &m, &failed, NULL, NULL);
     remove(path);
     return 0;
 }

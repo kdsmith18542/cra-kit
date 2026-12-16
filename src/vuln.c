@@ -341,111 +341,305 @@ static const char *prefer_cve(const char *const *ids, int nids) {
     return nids && ids[0] ? ids[0] : "?";
 }
 
-static void process_record(const jp_t *j, int rec,
-                           char names[][200], char versions[][128],
-                           const int *has_version, int ncomp,
-                           const vex_pair_t *vex, int nvex,
-                           int *entries, int *matched, int *failed,
-                           vuln_report_fn report, void *report_ud) {
-    const char *ids[32];
+
+/* ---- purl + ecosystem helpers ---- */
+
+static int purl_parse(const char *purl, char *type, size_t type_sz,
+                      char *name, size_t name_sz, char *ver, size_t ver_sz) {
+    const char *p, *slash, *end, *q, *at, *nend, *nstart;
+    size_t tl, nl;
+    if (!purl || strncmp(purl, "pkg:", 4) != 0) return 0;
+    p = purl + 4;
+    slash = strchr(p, '/');
+    if (!slash) return 0;
+    tl = (size_t)(slash - p);
+    if (tl >= type_sz) tl = type_sz - 1;
+    memcpy(type, p, tl);
+    type[tl] = '\0';
+    p = slash + 1;
+    end = p + strlen(p);
+    q = p;
+    while (q < end && *q != '?' && *q != '#') q++;
+    at = memchr(p, '@', (size_t)(q - p));
+    nend = at ? at : q;
+    nstart = p;
+    for (const char *t = p; t < nend; t++)
+        if (*t == '/') nstart = t + 1;
+    nl = (size_t)(nend - nstart);
+    if (nl >= name_sz) nl = name_sz - 1;
+    memcpy(name, nstart, nl);
+    name[nl] = '\0';
+    if (ver && ver_sz) {
+        if (at) {
+            size_t vl = (size_t)(q - (at + 1));
+            if (vl >= ver_sz) vl = ver_sz - 1;
+            memcpy(ver, at + 1, vl);
+            ver[vl] = '\0';
+        } else {
+            ver[0] = '\0';
+        }
+    }
+    return 1;
+}
+
+/* OSV ecosystem name -> purl type (prefix match; ecosystems may carry
+ * version suffixes such as "Debian:12"). Returns NULL when unmapped. */
+static const char *ecosystem_purl_type(const char *eco) {
+    static const char *const deb[] = {"Debian", "Ubuntu", NULL};
+    static const char *const rpm[] = {"Red Hat", "Rocky Linux", "Fedora",
+                                      "CentOS", "openSUSE", "SUSE", NULL};
+    static const char *const pypi[] = {"PyPI", NULL};
+    static const char *const npm_e[] = {"npm", NULL};
+    static const char *const cargo[] = {"crates.io", NULL};
+    static const char *const golang[] = {"Go", NULL};
+    static const char *const maven[] = {"Maven", NULL};
+    static const char *const nuget[] = {"NuGet", NULL};
+    static const char *const gem[] = {"RubyGems", NULL};
+    static const char *const composer[] = {"Packagist", NULL};
+    static const char *const github[] = {"GitHub Actions", NULL};
+    static const char *const generic[] = {"generic", "GENERIC", NULL};
+    static const char *const apk[] = {"Alpine", NULL};
+    struct { const char *const *names; const char *type; } map[] = {
+        {deb, "deb"}, {apk, "apk"}, {rpm, "rpm"}, {pypi, "pypi"},
+        {npm_e, "npm"}, {cargo, "cargo"}, {golang, "golang"}, {maven, "maven"},
+        {nuget, "nuget"}, {gem, "gem"}, {composer, "composer"},
+        {github, "github"}, {generic, "generic"}, {NULL, NULL}};
+    if (!eco || !*eco) return NULL;
+    for (int i = 0; map[i].names; i++) {
+        for (int k = 0; map[i].names[k]; k++) {
+            size_t n = strlen(map[i].names[k]);
+            if (strncmp(eco, map[i].names[k], n) == 0 &&
+                (eco[n] == '\0' || eco[n] == ':'))
+                return map[i].type;
+        }
+    }
+    return NULL;
+}
+
+static int comp_matches_package(const char *comp_name, const char *purl,
+                                const char *pkg_name, const char *ecosystem) {
+    char ptype[32] = "", pname[200] = "", pver[128] = "";
+    int have_purl = purl_parse(purl, ptype, sizeof ptype, pname, sizeof pname,
+                               pver, sizeof pver);
+    const char *want_type = ecosystem_purl_type(ecosystem);
+    if (ecosystem && *ecosystem && want_type) {
+        /* Ecosystem-specific advisory: require a purl of that ecosystem. */
+        if (!have_purl || strcmp(ptype, want_type) != 0) return 0;
+        return pname[0] ? pkg_matches(pname, pkg_name) : pkg_matches(comp_name, pkg_name);
+    }
+    if (have_purl && pname[0] && pkg_matches(pname, pkg_name)) return 1;
+    return pkg_matches(comp_name, pkg_name);
+}
+
+/* Component version: explicit SBOM version, else version from purl. */
+static const char *comp_version(const int *has_version, char versions[][128],
+                                char purls[][512], int i, char *buf, size_t buf_sz) {
+    char ptype[32], pname[200], pver[128];
+    if (has_version[i]) return versions[i];
+    if (purl_parse(purls[i], ptype, sizeof ptype, pname, sizeof pname, pver, sizeof pver) &&
+        pver[0]) {
+        snprintf(buf, buf_sz, "%s", pver);
+        return buf;
+    }
+    return NULL;
+}
+
+static int record_ids(const jp_t *j, int rec, const char **ids, int max_ids) {
     int nids = 0;
     const char *id = jstr(j, jfind(j, rec, "id"));
-    if (id) ids[nids++] = id;
+    if (id && nids < max_ids) ids[nids++] = id;
     int al = jfind(j, rec, "aliases");
     if (al >= 0 && j->pool[al].type == J_ARR) {
-        for (int c = j->pool[al].first; c >= 0 && nids < 32; c = j->pool[c].next) {
+        for (int c = j->pool[al].first; c >= 0 && nids < max_ids; c = j->pool[c].next) {
             const char *s = jstr(j, c);
             if (s) ids[nids++] = s;
         }
     }
-    int affected = jfind(j, rec, "affected");
-    if (affected < 0 || j->pool[affected].type != J_ARR) return;
-    (*entries)++;
-    for (int a = j->pool[affected].first; a >= 0; a = j->pool[a].next) {
-        int pkg = jfind(j, a, "package");
-        if (pkg < 0) continue;
-        const char *pname = jstr(j, jfind(j, pkg, "name"));
-        if (!pname) continue;
-        for (int i = 0; i < ncomp; i++) {
-            char msg[640];
-            if (!pkg_matches(names[i], pname)) continue;
-            int hit = !has_version[i] || vuln_affects_version(j, a, versions[i]);
-            if (!hit) continue;
-            (*matched)++;
-            if (vex_clears(vex, nvex, ids, nids)) {
-                snprintf(msg, sizeof msg,
-                         "check: vuln %s matched component '%s' %s (package '%s') "
-                         "— cleared by VEX\n",
-                         prefer_cve(ids, nids), names[i],
-                         has_version[i] ? versions[i] : "(no version)", pname);
-                if (report) report(report_ud, 0, msg);
-                else fputs(msg, stdout);
-            } else {
-                snprintf(msg, sizeof msg,
-                         "check: FAIL — vuln %s affects component '%s' %s (package '%s'): %s\n",
-                         prefer_cve(ids, nids), names[i],
-                         has_version[i] ? versions[i] : "(no version)", pname,
-                         has_version[i] ? "no clearing VEX triage entry"
-                                        : "no version in SBOM; cannot rule out");
-                if (report) report(report_ud, 1, msg);
-                else fputs(msg, stdout);
-                (*failed)++;
+    return nids;
+}
+
+static int record_in_filter(const char *const *ids, int nids,
+                            char filter[][64], int nfilter) {
+    for (int f = 0; f < nfilter; f++)
+        for (int i = 0; i < nids; i++)
+            if (ids[i] && strcmp(ids[i], filter[f]) == 0) return 1;
+    return 0;
+}
+
+/* ---- OSV database handling + evaluation ---- */
+
+typedef struct {
+    jp_t j;
+    int records[VULN_MAX_RECORDS];
+    int nrec;
+} vuln_db_t;
+
+static void db_free(vuln_db_t *db, char *text) {
+    jfree(&db->j);
+    free(text);
+}
+
+static int db_load(const char *path, char **text_out, vuln_db_t *db) {
+    size_t len = 0;
+    char *text = cra_read_file(path, VULN_FILE_CAP, &len);
+    int root = -1;
+    memset(db, 0, sizeof *db);
+    if (!text) return -1;
+    db->j.p = text;
+    db->j.cap = 65536;
+    db->j.pool = malloc(sizeof(jv_t) * (size_t)db->j.cap);
+    if (!db->j.pool) { free(text); return -1; }
+    if (jparse_value(&db->j, &root) != 0) { db_free(db, text); return -1; }
+    jskip(&db->j);
+    if (*db->j.p != '\0') { db_free(db, text); return -1; }
+    if (db->j.pool[root].type == J_ARR) {
+        for (int c = db->j.pool[root].first; c >= 0; c = db->j.pool[c].next) {
+            if (db->nrec >= VULN_MAX_RECORDS) { db_free(db, text); return -1; }
+            db->records[db->nrec++] = c;
+        }
+    } else if (db->j.pool[root].type == J_OBJ) {
+        int va = jfind(&db->j, root, "vulns");
+        if (va < 0) va = jfind(&db->j, root, "vulnerabilities");
+        if (va >= 0 && db->j.pool[va].type == J_ARR) {
+            for (int c = db->j.pool[va].first; c >= 0; c = db->j.pool[c].next) {
+                if (db->nrec >= VULN_MAX_RECORDS) { db_free(db, text); return -1; }
+                db->records[db->nrec++] = c;
+            }
+        } else {
+            db->records[db->nrec++] = root;
+        }
+    } else {
+        db_free(db, text);
+        return -1;
+    }
+    *text_out = text;
+    return 0;
+}
+
+static void emit_line(vuln_report_fn report, void *ud, int failed, const char *msg) {
+    if (report) report(ud, failed, msg);
+    else fputs(msg, stdout);
+}
+
+static void eval_db(const vuln_db_t *db,
+                    char names[][200], char versions[][128], char purls[][512],
+                    const int *has_version, int ncomp,
+                    const vex_pair_t *vex, int nvex,
+                    char filter[][64], int nfilter, int kev_mode,
+                    int *entries, int *matched, int *failed,
+                    vuln_report_fn report, void *ud) {
+    const jp_t *j = &db->j;
+    for (int r = 0; r < db->nrec; r++) {
+        int rec = db->records[r];
+        const char *ids[32];
+        int nids = record_ids(j, rec, ids, 32);
+        int affected;
+        if (kev_mode && !record_in_filter(ids, nids, filter, nfilter)) continue;
+        affected = jfind(j, rec, "affected");
+        if (affected < 0 || j->pool[affected].type != J_ARR) continue;
+        (*entries)++;
+        for (int a = j->pool[affected].first; a >= 0; a = j->pool[a].next) {
+            int pkg = jfind(j, a, "package");
+            const char *pname, *eco;
+            if (pkg < 0) continue;
+            pname = jstr(j, jfind(j, pkg, "name"));
+            eco = jstr(j, jfind(j, pkg, "ecosystem"));
+            if (!pname) continue;
+            for (int i = 0; i < ncomp; i++) {
+                char msg[768], vbuf[128], label[192];
+                const char *ver;
+                int hit;
+                if (!comp_matches_package(names[i], purls[i], pname, eco)) continue;
+                ver = comp_version(has_version, versions, purls, i, vbuf, sizeof vbuf);
+                hit = ver ? vuln_affects_version(j, a, ver) : 1;
+                if (!hit) continue;
+                (*matched)++;
+                if (kev_mode) {
+                    const char *cve = prefer_cve(ids, nids);
+                    const char *oid = jstr(j, jfind(j, rec, "id"));
+                    if (oid && strcmp(oid, cve) != 0)
+                        snprintf(label, sizeof label, "KEV %s (OSV %s)", cve, oid);
+                    else
+                        snprintf(label, sizeof label, "KEV %s", cve);
+                } else {
+                    snprintf(label, sizeof label, "vuln %s", prefer_cve(ids, nids));
+                }
+                if (vex_clears(vex, nvex, ids, nids)) {
+                    snprintf(msg, sizeof msg,
+                             "check: %s matched component '%s' %s (package '%s') "
+                             "— cleared by VEX\n",
+                             label, names[i], ver ? ver : "(no version)", pname);
+                    emit_line(report, ud, 0, msg);
+                } else {
+                    snprintf(msg, sizeof msg,
+                             "check: FAIL — %s %s component '%s' %s (package '%s'): %s\n",
+                             label,
+                             kev_mode ? "affects" : "affects",
+                             names[i], ver ? ver : "(no version)", pname,
+                             ver ? "no clearing VEX triage entry"
+                                 : "no version in SBOM; cannot rule out");
+                    emit_line(report, ud, 1, msg);
+                    (*failed)++;
+                }
             }
         }
     }
 }
 
 int vuln_check_file(const char *vuln_path,
-                    char names[][200], char versions[][128],
+                    char names[][200], char versions[][128], char purls[][512],
                     const int *has_version, int ncomp,
                     const vex_pair_t *vex, int nvex,
                     int *out_entries, int *out_matched, int *out_failed,
                     vuln_report_fn report, void *report_ud) {
+    char *text = NULL;
+    vuln_db_t db;
     *out_entries = *out_matched = *out_failed = 0;
-    size_t len = 0;
-    char *text = cra_read_file(vuln_path, VULN_FILE_CAP, &len);
-    if (!text) return -1;
-
-    jp_t j;
-    memset(&j, 0, sizeof j);
-    j.p = text;
-    j.cap = 65536;
-    j.pool = malloc(sizeof(jv_t) * (size_t)j.cap);
-    if (!j.pool) { free(text); return -1; }
-    int root = -1;
-    if (jparse_value(&j, &root) != 0) { jfree(&j); free(text); return -1; }
-    jskip(&j);
-    if (*j.p != '\0') { jfree(&j); free(text); return -1; }
-
-    int records[VULN_MAX_RECORDS];
-    int nrec = 0;
-    if (j.pool[root].type == J_ARR) {
-        for (int c = j.pool[root].first; c >= 0; c = j.pool[c].next) {
-            if (nrec >= VULN_MAX_RECORDS) { jfree(&j); free(text); return -1; }
-            records[nrec++] = c;
-        }
-    } else if (j.pool[root].type == J_OBJ) {
-        int va = jfind(&j, root, "vulns");
-        if (va < 0) va = jfind(&j, root, "vulnerabilities");
-        if (va >= 0 && j.pool[va].type == J_ARR) {
-            for (int c = j.pool[va].first; c >= 0; c = j.pool[c].next) {
-                if (nrec >= VULN_MAX_RECORDS) { jfree(&j); free(text); return -1; }
-                records[nrec++] = c;
-            }
-        } else {
-            records[nrec++] = root;
-        }
-    } else {
-        jfree(&j); free(text); return -1;
-    }
-
-    for (int r = 0; r < nrec; r++) {
-        if (j.pool[records[r]].type != J_OBJ) { jfree(&j); free(text); return -1; }
-        process_record(&j, records[r], names, versions, has_version, ncomp,
-                       vex, nvex, out_entries, out_matched, out_failed,
-                       report, report_ud);
-    }
-    jfree(&j);
-    free(text);
+    if (db_load(vuln_path, &text, &db) != 0) return -1;
+    eval_db(&db, names, versions, purls, has_version, ncomp, vex, nvex,
+            NULL, 0, 0, out_entries, out_matched, out_failed, report, report_ud);
+    db_free(&db, text);
     return 0;
+}
+
+int vuln_check_kev_osv(const char *vuln_path, const char *kev_json,
+                       char names[][200], char versions[][128], char purls[][512],
+                       const int *has_version, int ncomp,
+                       const vex_pair_t *vex, int nvex,
+                       int *out_entries, int *out_matched, int *out_failed,
+                       vuln_report_fn report, void *report_ud) {
+    char (*filter)[64];
+    int nfilter = 0, rc;
+    char *text = NULL;
+    vuln_db_t db;
+    jp_t kj;
+    int root = -1, vulns;
+
+    *out_entries = *out_matched = *out_failed = 0;
+    filter = malloc(sizeof(char[64]) * 4096);
+    if (!filter) return -1;
+    memset(&kj, 0, sizeof kj);
+    kj.p = kev_json;
+    kj.cap = 65536;
+    kj.pool = malloc(sizeof(jv_t) * (size_t)kj.cap);
+    if (!kj.pool) { free(filter); return -1; }
+    if (jparse_value(&kj, &root) != 0) { jfree(&kj); free(filter); return -1; }
+    jskip(&kj);
+    if (*kj.p != '\0') { jfree(&kj); free(filter); return -1; }
+    vulns = jfind(&kj, root, "vulnerabilities");
+    if (vulns >= 0 && kj.pool[vulns].type == J_ARR) {
+        for (int c = kj.pool[vulns].first; c >= 0 && nfilter < 4096; c = kj.pool[c].next) {
+            const char *id = jstr(&kj, jfind(&kj, c, "cveID"));
+            if (id) snprintf(filter[nfilter++], 64, "%s", id);
+        }
+    }
+    jfree(&kj);
+    if (nfilter == 0) { free(filter); return 0; }
+    if (db_load(vuln_path, &text, &db) != 0) { free(filter); return -1; }
+    eval_db(&db, names, versions, purls, has_version, ncomp, vex, nvex,
+            filter, nfilter, 1, out_entries, out_matched, out_failed, report, report_ud);
+    db_free(&db, text);
+    rc = 0;
+    free(filter);
+    return rc;
 }

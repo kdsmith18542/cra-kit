@@ -10,13 +10,13 @@ firmware.elf + firmware.map + compile_commands.json + build.log
 ## Features
 
 - **Build-truth SBOM**: GNU ld/LLD linker maps plus ARM armlink/IAR token fallback, `compile_commands.json` and build-log ingest; ELF32/ELF64 little- and big-endian Build-ID; link-trace pruning; deterministic CycloneDX 1.6 and SPDX 2.3 JSON; SHA-256/512 hashes; purl only for known vendored identities, `NOASSERTION` otherwise.
-- **Signing and verification**: Ed25519 through vendored Monocypher (dually licensed BSD-2-Clause / CC0-1.0); PKCS#8 and SPKI PEM keys; detached `.sig` and multi-signature DSSE envelopes; keyring directories with `revoked.txt`; OpenSSL-interoperable.
-- **CI gate (`check`)**: SBOM structure, binary hash binding, staleness, signature, VEX triage, CISA KEV snapshot age/content, OSV-style version-aware vulnerability matching (`--vuln`), optional SARIF 2.1.0 output (`--sarif`). Missing evidence is reported as `skip`/`fail`, never as clean.
+- **Signing and verification**: Ed25519 through vendored Monocypher (BSD-2-Clause / CC0-1.0) and optional ML-DSA-65 dual signatures through vendored PQClean (FIPS 204, CC0); PKCS#8/SPKI and CRA-KIT PEM keys; encrypted private keys (Argon2id + XChaCha20-Poly1305); detached `.sig` and multi-signature DSSE envelopes with per-signature algorithm; threshold policies (`--min-signatures`); keyring directories with `revoked.txt` or a DSSE-signed revocation list; OpenSSL-interoperable.
+- **CI gate (`check`)**: SBOM structure, binary hash binding, staleness, signature, VEX triage (CycloneDX VEX, OpenVEX, JSONL store), CISA KEV snapshot age/content, OSV-style package/ecosystem/version vulnerability matching (`--vuln`), KEV resolution through OSV records when both are supplied, optional SARIF 2.1.0 output (`--sarif`). Missing evidence is reported as `skip`/`fail`, never as clean.
 - **VEX**: append-only triage store (`.crakit/vex.jsonl`) and CycloneDX VEX export.
 - **CBOM**: crypto token scan with quantum security levels.
 - **Technical File templates**: product description, STRIDE risk-assessment prompts, support-period statement, RFC 9116 `security.txt`, update procedure, PQC statement.
 - **SBOM diff**: added / removed / changed components between two CycloneDX SBOMs.
-- **Zero runtime dependencies**; static builds for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu, with provenance attestations.
+- **Zero runtime dependencies**; stripped static builds for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu, schema-validated CycloneDX/SPDX output, reproducible builds, provenance attestations, libFuzzer targets and a 50kLOC performance benchmark.
 
 ## Quick start
 
@@ -54,4 +54,4 @@ cmake --build build
 
 Apache-2.0 — see `LICENSE`.
 
-Bundled third-party code: Monocypher 4.0.2 (`vendor/monocypher/`), dual-licensed BSD-2-Clause OR CC0-1.0; see `vendor/monocypher/LICENSE.md`.
+Bundled third-party code: Monocypher 4.0.2 (`vendor/monocypher/`), dual-licensed BSD-2-Clause OR CC0-1.0; see `vendor/monocypher/LICENSE.md`. PQClean ML-DSA-65 clean sources (`vendor/pqclean/`), CC0 / public domain; see `vendor/pqclean/ml-dsa-65/LICENSE`.
