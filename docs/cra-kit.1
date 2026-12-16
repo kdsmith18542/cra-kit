@@ -1,4 +1,4 @@
-.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.1.0" "User Commands"
+.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.2.0" "User Commands"
 .SH NAME
 cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
 .SH SYNOPSIS
@@ -59,7 +59,7 @@ characters) per algorithm. Refuses to overwrite existing key files without
 .BR \-\-force .
 Unencrypted private keys produce a warning.
 .TP
-.B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-pkg-db DIR] [\-\-rpm-manifest FILE] [\-\-yocto-spdx FILE]... [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-lms-key lms.pem] [\-\-xmss-key xmss.pem] [\-\-cdx OUT] [\-\-spdx OUT]
+.B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-pkg-db DIR] [\-\-rpm-manifest FILE] [\-\-yocto-spdx FILE]... [\-\-elf-deps] [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-lms-key lms.pem] [\-\-xmss-key xmss.pem] [\-\-cdx OUT] [\-\-spdx OUT]
 Build a build-truth SBOM. At least one of
 .BR \-\-map ,
 .BR \-\-ccdb ,
@@ -75,8 +75,14 @@ entries are pruned to linked translation units.
 .B \-\-binary
 is hashed with SHA-256 and SHA-512; ELF Build-ID, DT_NEEDED,
 RUNPATH/RPATH and .comment producer metadata are recorded as properties,
-not hashes. Components are hashed when their object files or archive
-members are locatable. A purl is emitted for known vendored identities or
+not hashes. With
+.BR \-\-elf-deps ,
+each DT_NEEDED soname not already represented becomes a library component
+with NOASSERTION supplier/license and a root dependency edge (and matching
+SPDX package/relationship); it requires
+.B \-\-binary
+naming a valid ELF file. Components are hashed when their object files or
+archive members are locatable. A purl is emitted for known vendored identities or
 matched package ownership records; otherwise supplier and license are
 NOASSERTION.
 .B \-\-pkg-db
@@ -226,8 +232,10 @@ or an auto-discovered .crakit/policy.toml, a strict TOML-subset policy is
 enforced; missing explicit files and malformed policies fail closed
 (exit 2). Supported keys: require_signature, min_signatures,
 require_vex, require_vulnerability_scan, require_kev, require_binary,
-max_kev_age_days, allowed_licenses and denied_licenses. License matching
-is exact and case-sensitive; missing licenses count as NOASSERTION.
+max_kev_age_days, allowed_licenses, denied_licenses and
+required_algorithms (ed25519, ml-dsa-65, hss-lms, xmss; each named
+algorithm must have a valid non-revoked signature). License matching is
+exact and case-sensitive; missing licenses count as NOASSERTION.
 .RE
 .IP
 The final PASS line names which evidence was checked, whether a policy

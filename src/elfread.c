@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -42,11 +43,14 @@ int elf_get_build_id(const char *elf_path, char *out, size_t out_sz) {
     if (out_sz) out[0] = '\0';
     if (!elf_path || !*elf_path) return 0;
     struct stat st;
-    if (stat(elf_path, &st) != 0) return -1;
-    if (st.st_size < 52 || (unsigned long long)st.st_size > ELF_CAP) return -1;
-    long fsize = (long)st.st_size;
     FILE *f = fopen(elf_path, "rb");
     if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 52 || (unsigned long long)st.st_size > ELF_CAP) {
+        fclose(f);
+        return -1;
+    }
+    long fsize = (long)st.st_size;
 
     unsigned char ident[16];
     if (fread(ident, 1, 16, f) != 16) { fclose(f); return -1; }
@@ -435,11 +439,14 @@ int elf_get_meta(const char *elf_path, cra_elf_meta_t *out) {
     if (!elf_path || !*elf_path) return 0;
     if (!out) return -1;
     struct stat st;
-    if (stat(elf_path, &st) != 0) return -1;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > ELF_CAP) return -1;
-    uint64_t fsize = (uint64_t)st.st_size;
     FILE *f = fopen(elf_path, "rb");
     if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > ELF_CAP) {
+        fclose(f);
+        return -1;
+    }
+    uint64_t fsize = (uint64_t)st.st_size;
 
     unsigned char ident[16];
     if (fread(ident, 1, 16, f) != 16) {

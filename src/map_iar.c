@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#define _POSIX_C_SOURCE 200809L
 /*
  * Dedicated IAR ILINK linker-map parser.
  *
@@ -302,10 +303,13 @@ static int parse_placement_row(const char *tline, char *name, size_t name_sz,
 int map_is_iar(const char *map_path) {
     if (!map_path || !*map_path) return 0;
     struct stat st;
-    if (stat(map_path, &st) != 0) return 0;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) return 0;
     FILE *f = fopen(map_path, "r");
     if (!f) return 0;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) {
+        fclose(f);
+        return 0;
+    }
     char line[LINE_BUF];
     int found = 0;
     while (fgets(line, sizeof(line), f)) {
@@ -328,11 +332,13 @@ int map_parse_iar(const char *map_path, cra_component_t *out, size_t cap,
     if (!map_path || !*map_path) return 0;
     if (!out || cap == 0) return -1;
     struct stat st;
-    if (stat(map_path, &st) != 0) return -1;
-    if (!S_ISREG(st.st_mode)) return -1;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) return -1;
     FILE *f = fopen(map_path, "r");
     if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) {
+        fclose(f);
+        return -1;
+    }
 
     char line[LINE_BUF];
     char name[CRA_COMP_NAME_MAX];

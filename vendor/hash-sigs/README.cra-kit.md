@@ -9,10 +9,12 @@ the non-threaded `hss_lib.a` / `hss_verify.a` sources. Tests, demo,
 `hss_thread_pthread.c`, and Makefile are not vendored. `hss_thread_single.c`
 provides the single-threaded threading abstraction (no pthread dependency).
 
-The code ships its own bundled SHA-256 (`sha256.c`). Local vendor patch:
+The code ships its own bundled SHA-256 (`sha256.c`). Local vendor patches:
 `sha256.h` sets `USE_OPENSSL 0` (instead of the upstream default 1) so the
-bundled implementation is compiled with no OpenSSL dependency. All other
-vendor sources are unmodified; warning suppressions are applied per-file in
+bundled implementation is compiled with no OpenSSL dependency; `hss_alloc.c`
+and `lm_verify.c` add explicit `size_t` casts before unsigned multiplications
+that are assigned to `size_t` (no behavior change; removes static-analysis
+overflow warnings). Warning suppressions are applied per-file in
 CMakeLists.txt.
 
 Parameter sets used by cra-kit are fixed in `src/stateful.c`:

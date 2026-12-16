@@ -15,7 +15,8 @@
 | Tampering (evidence in transit) | SBOM modified after release | Ed25519 detached signatures and DSSE envelopes (Ed25519, ML-DSA-65, HSS/LMS and/or XMSS per signature); `verify` and `check` reject any modification; threshold policies via `--min-signatures` and `.crakit/policy.toml` |
 | Repudiation | Maintainer denies triage decision | Append-only `.crakit/vex.jsonl` entries with CVE, verdict, justification, component, date |
 | Information disclosure | SBOM reveals vulnerabilities | No publication by default; SBOMs are shared only with customers or authorities |
-| Denial of service (parser) | Malformed or oversized map/log/JSON | Streaming parsers, 64–256 MB input caps, component/node/depth limits, fuzz testing |
+| Denial of service (parser) | Malformed or oversized map/log/JSON | Streaming parsers, 64–256 MB input caps, component/node/depth limits, fuzz testing (60 s per push, 300 s nightly, 1800 s weekly) |
+| Filesystem race | Evidence file replaced between size check and read, or non-regular file passed | Input readers open the file once, then `fstat` the opened descriptor and reject non-regular files and over-cap sizes; no `stat`-then-open check/use pairs |
 | Elevation of privilege (tool) | Crafted input causes memory corruption | No `exec`, bounded buffers, ASan/UBSan and libFuzzer in CI |
 | Supply chain (tool itself) | Compromised dependency | Zero runtime dependencies; vendored Monocypher 4.0.2, PQClean ML-DSA-65 (CC0), Cisco hash-sigs (BSD-3-Clause) and XMSS reference implementation (CC0) pinned; schema validation, reproducibility check, self-SBOM and build provenance on release |
 | Key compromise | Signing key disclosed | Key file permissions `0600`; optional passphrase encryption (Argon2id + XChaCha20-Poly1305); keyring revocation via `revoked.txt` or DSSE-signed `revoked.json.dsse.json`; warning to use HSM/KMS in production |
@@ -29,7 +30,8 @@
 - ELF and map inputs are read without executing or mapping executable memory.
 - Private keys are written with mode `0600`; key material buffers are wiped before release.
 - Signature verification uses strict checks: canonical encodings, `S < L`, constant-time comparison; ML-DSA-65 is verified by vendored PQClean, HSS/LMS by vendored hash-sigs and XMSS by the vendored XMSS reference implementation (no in-tree post-quantum or hash-based signature arithmetic).
-- Fuzz targets: linker map parser, vulnerability matcher and signature/DSSE parser, each run for 60 seconds per CI run on a seed corpus (300 seconds nightly).
+- Fuzz targets: linker map parser (GNU/LLD, armlink, IAR, generic), vulnerability matcher and signature/DSSE parser, each run for 60 seconds per CI run on a seed corpus (300 seconds nightly, 1800 seconds weekly).
+- Static analysis: CodeQL runs on every push; all alerts are resolved (TOCTOU check-then-open patterns replaced by open-then-fstat; vendored unsigned multiplications cast explicitly before widening).
 
 ## 4.4 Key management
 
@@ -50,7 +52,7 @@
 
 ## 4.6 Assurance
 
-- Cryptography is delegated to vendored Monocypher for Ed25519/AEAD/Argon2, vendored PQClean for ML-DSA-65, vendored Cisco hash-sigs for HSS/LMS, and the vendored XMSS reference implementation for XMSS; SHA-256/512 are implemented in-tree and covered by known-answer vectors.
+- Cryptography is delegated to vendored Monocypher for Ed25519/AEAD/Argon2, vendored PQClean for ML-DSA-65, vendored Cisco hash-sigs for HSS/LMS, and the vendored XMSS reference implementation for XMSS; SHA-256/512 are implemented in-tree and covered by known-answer vectors. Vendor patches are limited to build configuration, cast-only overflow-clarity changes and the XMSS SHA-2 binding to in-tree code, documented beside each vendor tree.
 - Test coverage includes RFC 8032 vectors, an ML-DSA-65 known-answer vector generated with an independent implementation, stateful HSS/LMS and XMSS roundtrip/tamper/state tests with an XMSS known-answer vector, tamper vectors, OpenSSL interoperability, encrypted keys, threshold and revocation policies, policy rules, package ownership/Yocto import, dedicated map parsers, exit-code behavior and deterministic output.
 - ASan/UBSan runs the full test suite; CodeQL runs on pushes and pull requests; release builds are static, stripped and smoke-tested per architecture.
 - See `docs/08-ASSURANCE.md` for details. CRA mapping is in `docs/07-COMPLIANCE-MATRIX.md`.

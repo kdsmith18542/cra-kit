@@ -343,7 +343,7 @@ static void poly_blocks(crypto_poly1305_ctx *ctx, const u8 *in,
 
 		// partial reduction modulo 2^130 - 5
 		const u32 u5 = x4 + (x3 >> 32); // u5 <= 7ffffff5
-		const u64 u0 = (u5 >>  2) * 5 + (x0 & 0xffffffff);
+		const u64 u0 = (u64)(u5 >>  2) * 5 + (x0 & 0xffffffff);
 		const u64 u1 = (u0 >> 32)     + (x1 & 0xffffffff) + (x0 >> 32);
 		const u64 u2 = (u1 >> 32)     + (x2 & 0xffffffff) + (x1 >> 32);
 		const u64 u3 = (u2 >> 32)     + (x3 & 0xffffffff) + (x2 >> 32);

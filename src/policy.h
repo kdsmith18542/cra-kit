@@ -21,6 +21,8 @@ typedef struct {
     char allowed_licenses[CRA_POLICY_MAX_LIST][CRA_POLICY_STR_MAX];
     int has_denied_licenses, n_denied_licenses;
     char denied_licenses[CRA_POLICY_MAX_LIST][CRA_POLICY_STR_MAX];
+    int has_required_algorithms, n_required_algorithms;
+    char required_algorithms[CRA_POLICY_MAX_LIST][CRA_POLICY_STR_MAX];
 } cra_policy_t;
 
 /* Parse strict TOML-subset policy text into p (p is cleared first).

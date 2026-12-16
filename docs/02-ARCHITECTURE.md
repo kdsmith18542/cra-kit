@@ -31,7 +31,7 @@ No daemon, no network. Language: C11. Single executable.
 | Hash | SHA-256 and SHA-512 (FIPS 180-4) | `crypto.c`, `crypto.h` |
 | Keys / signatures | Ed25519 wrapper over vendored Monocypher; ML-DSA-65 wrapper over vendored PQClean (FIPS 204); HSS/LMS and XMSS wrappers over vendored hash-sigs and XMSS reference code; PKCS#8/SPKI and CRA-KIT PEM keys; encrypted private keys (Argon2id + XChaCha20-Poly1305); stateful key locking and atomic state persistence; base64; detached and multi-signature DSSE envelopes with `alg` and threshold counting; keyring, legacy and DSSE-signed revocation lists | `ed25519.c`, `mldsa.c`, `stateful.c`, `keys.c`, `vendor/pqclean/`, `vendor/hash-sigs/`, `vendor/xmss/` |
 | Vulnerability data | OSV-style JSON parser and version-range matcher (withdrawn handling, severity, percent-decoded purls); CISA KEV and VEX evaluation | `vuln.c`, `cmd_check.c` |
-| Policy | strict TOML-subset `.crakit/policy.toml` loader and CI policy evaluation | `policy.c`, `policy.h` |
+| Policy | strict TOML-subset `.crakit/policy.toml` loader and CI policy evaluation (evidence, thresholds, required algorithms, licenses, KEV age) | `policy.c`, `policy.h` |
 | CBOM | crypto API token scan with quantum-security levels | `cmd_cbom.c` |
 | Docs | Technical File and policy templates | `cmd_docs.c` |
 | Diff | compares component lists of two CycloneDX SBOMs across hashes, purl and license | `cmd_diff.c` |
@@ -46,14 +46,15 @@ No daemon, no network. Language: C11. Single executable.
 5. Load optional ownership inputs (dpkg/apk sysroot, rpm manifest, Yocto SPDX JSON) and match them to components by path/source.
 6. Build the component graph: deduplicate, hash locatable component bytes, assign purl when a vendored identity (name + version) or package ownership record matches; otherwise `NOASSERTION`.
 7. Emit deterministic CycloneDX 1.6 JSON and optionally SPDX 2.3 JSON.
-8. Optionally sign the outputs: detached Ed25519 signature (when an Ed25519 key is given) and multi-algorithm DSSE envelope.
+8. Optionally add `DT_NEEDED` shared-object components and root dependency edges with `--elf-deps`.
+9. Optionally sign the outputs: detached Ed25519 signature (when an Ed25519 key is given) and multi-algorithm DSSE envelope.
 
 ## 2.4 Interfaces
 
 - Exit codes: `0` pass, `2` policy failure / invalid evidence, `3` usage error, `4` signature verification failure.
 - Outputs: CycloneDX 1.6 JSON; SPDX 2.3 JSON; CycloneDX VEX 1.6 JSON; CBOM JSON; SARIF 2.1.0 for `check`.
 - DSSE: `payloadType` is `application/vnd.cyclonedx+json`, `application/spdx+json` or `application/octet-stream`; PAE format `DSSEv1`; the `signatures` array holds one or more signatures, each with `keyid`, `alg` (`ed25519`, `ml-dsa-65`, `hss-lms` or `xmss`) and `sig`. Verification counts distinct valid non-revoked signatures and honours `--min-signatures`.
-- Determinism: no timestamps except the SPDX `creationInfo.created` date, which honours `SOURCE_DATE_EPOCH`; components sorted; identical inputs yield identical bytes. ML-DSA-65 uses hedged signing, and HSS/LMS and XMSS signatures advance stateful private keys; DSSE envelopes containing those algorithms are not byte-identical across runs.
+- Determinism: no timestamps except the SPDX `creationInfo.created` date, which honours `SOURCE_DATE_EPOCH`; components sorted; identical inputs yield identical bytes. ELF `DT_NEEDED` components use deterministic `urn:cra-kit:elf-needed:` bom-refs and sorted sonames. ML-DSA-65 uses hedged signing, and HSS/LMS and XMSS signatures advance stateful private keys; DSSE envelopes containing those algorithms are not byte-identical across runs.
 
 ## 2.5 Build and distribution
 

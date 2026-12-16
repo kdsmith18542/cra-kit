@@ -9,10 +9,13 @@
 
 char *cra_read_file(const char *path, size_t cap, size_t *out_len) {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > cap) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > cap) {
+        fclose(f);
+        return NULL;
+    }
     size_t len = (size_t)st.st_size;
     char *buf = malloc(len + 1);
     if (!buf) { fclose(f); return NULL; }

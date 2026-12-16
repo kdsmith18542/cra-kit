@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#define _POSIX_C_SOURCE 200809L
 /*
  * Dedicated ARM armlink / Keil linker-map parser.
  *
@@ -210,10 +211,13 @@ static int already_have(cra_component_t *out, size_t n, const char *name) {
 int map_is_armlink(const char *map_path) {
     if (!map_path || !*map_path) return 0;
     struct stat st;
-    if (stat(map_path, &st) != 0) return 0;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) return 0;
     FILE *f = fopen(map_path, "r");
     if (!f) return 0;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) {
+        fclose(f);
+        return 0;
+    }
     char line[LINE_BUF];
     int found = 0;
     while (fgets(line, sizeof(line), f)) {
@@ -236,11 +240,13 @@ int map_parse_armlink(const char *map_path, cra_component_t *out, size_t cap,
     if (!map_path || !*map_path) return 0;
     if (!out || cap == 0) return -1;
     struct stat st;
-    if (stat(map_path, &st) != 0) return -1;
-    if (!S_ISREG(st.st_mode)) return -1;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) return -1;
     FILE *f = fopen(map_path, "r");
     if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) {
+        fclose(f);
+        return -1;
+    }
 
     static char removed[CRA_MAP_MAX_COMPONENTS][CRA_COMP_NAME_MAX];
     size_t removed_n = 0;

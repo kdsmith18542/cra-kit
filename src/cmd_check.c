@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#define _POSIX_C_SOURCE 200809L
 /*
  * cra-kit check — offline CI gate over SBOM, binary, signature, VEX,
  * KEV and OSV-style vulnerability data.
@@ -152,10 +153,13 @@ static void vuln_report(void *ud, int failed, const char *msg) {
 
 static char *read_file(const char *path, size_t *out_len) {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > CHECK_CAP) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > CHECK_CAP) {
+        fclose(f);
+        return NULL;
+    }
     size_t len = (size_t)st.st_size;
     char *buf = malloc(len + 1);
     if (!buf) { fclose(f); return NULL; }
@@ -961,7 +965,9 @@ int cmd_check(int argc, char **argv) {
     }
     if (policy_loaded) {
         int need_sig = (policy.has_require_signature && policy.require_signature) ||
-                       (policy.has_min_signatures && policy.min_signatures > 1);
+                       (policy.has_min_signatures && policy.min_signatures > 1) ||
+                       (policy.has_required_algorithms &&
+                        policy.n_required_algorithms > 0);
         if (need_sig && !signature) {
             sf_fail("CRA-POLICY", "check: FAIL — policy %s requires a signature "
                     "(--signature with --pub/--pq-pub/--lms-pub/--xmss-pub)\n", policy_name);
@@ -994,13 +1000,13 @@ int cmd_check(int argc, char **argv) {
         return CRA_EXIT_POLICY_FAIL;
     }
     int sig_verified = 0;
+    int sig_valid = 0, sig_ve = 0, sig_vp = 0, sig_vl = 0, sig_vx = 0;
     char sig_keyid[17] = "";
     if (signature) {
-        int sig_valid = 0, ve = 0, vp = 0, vl = 0, vx = 0;
         int vrc = cra_sig_verify_bytes_ex2(signature, pub, pqpub, lmspub, xmsspub,
                                            (const uint8_t *)json, sbom_len,
                                            min_sigs, sig_keyid, sizeof sig_keyid,
-                                           &sig_valid, &ve, &vp, &vl, &vx);
+                                           &sig_valid, &sig_ve, &sig_vp, &sig_vl, &sig_vx);
         if (vrc != 0) {
             if (vrc == -2)
                 sf_fail("CRA-SIGNATURE", "check: FAIL — signature on %s was made only by a "
@@ -1017,7 +1023,27 @@ int cmd_check(int argc, char **argv) {
         printf("check: signature verified (%d valid, key %s)\n", sig_valid, sig_keyid);
         if (pqpub || lmspub || xmsspub)
             printf("check: signature algorithms: ed25519=%d ml-dsa-65=%d hss-lms=%d xmss=%d\n",
-                   ve, vp, vl, vx);
+                   sig_ve, sig_vp, sig_vl, sig_vx);
+        if (policy_loaded && policy.has_required_algorithms) {
+            int missing = 0;
+            for (int i = 0; i < policy.n_required_algorithms; i++) {
+                const char *a = policy.required_algorithms[i];
+                int count = 0;
+                if (strcmp(a, "ed25519") == 0) count = sig_ve;
+                else if (strcmp(a, "ml-dsa-65") == 0) count = sig_vp;
+                else if (strcmp(a, "hss-lms") == 0) count = sig_vl;
+                else if (strcmp(a, "xmss") == 0) count = sig_vx;
+                if (count < 1) {
+                    sf_fail("CRA-POLICY", "check: FAIL — policy %s requires a valid "
+                           "signature with algorithm '%s'\n", policy_name, a);
+                    missing++;
+                }
+            }
+            if (missing > 0) {
+                free(json);
+                return CRA_EXIT_POLICY_FAIL;
+            }
+        }
     }
     if (!json_valid(json)) {
         sf_fail("CRA-SBOM", "check: FAIL — SBOM %s is not valid JSON\n", sbom);

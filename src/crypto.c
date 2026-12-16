@@ -162,9 +162,12 @@ int cra_hash_file(const char *path, char sha256_hex[65], char sha512_hex[129]) {
     if (sha512_hex) sha512_hex[0]='\0';
     if (!path || !*path) return -1;
     struct stat st;
-    if (stat(path,&st)!=0 || !S_ISREG(st.st_mode)) return -1;
-    if (st.st_size<0 || (unsigned long long)st.st_size>CRA_HASH_FILE_CAP) return -1;
     FILE *f=fopen(path,"rb"); if(!f) return -1;
+    if (fstat(fileno(f),&st)!=0 || !S_ISREG(st.st_mode) ||
+        st.st_size<0 || (unsigned long long)st.st_size>CRA_HASH_FILE_CAP) {
+        fclose(f);
+        return -1;
+    }
     cra_sha256_t c256; cra_sha512_t c512; cra_sha256_init(&c256); cra_sha512_init(&c512);
     unsigned char buf[16384]; size_t r; unsigned long long total=0;
     while((r=fread(buf,1,sizeof buf,f))>0){

@@ -232,6 +232,7 @@ enum pol_key {
     PK_MAX_KEV_AGE,
     PK_ALLOWED_LICENSES,
     PK_DENIED_LICENSES,
+    PK_REQUIRED_ALGORITHMS,
     PK_NONE
 };
 
@@ -245,7 +246,13 @@ static enum pol_key lookup_key(const char *key) {
     if (strcmp(key, "max_kev_age_days") == 0) return PK_MAX_KEV_AGE;
     if (strcmp(key, "allowed_licenses") == 0) return PK_ALLOWED_LICENSES;
     if (strcmp(key, "denied_licenses") == 0) return PK_DENIED_LICENSES;
+    if (strcmp(key, "required_algorithms") == 0) return PK_REQUIRED_ALGORITHMS;
     return PK_NONE;
+}
+
+static int policy_alg_valid(const char *a) {
+    return strcmp(a, "ed25519") == 0 || strcmp(a, "ml-dsa-65") == 0 ||
+           strcmp(a, "hss-lms") == 0 || strcmp(a, "xmss") == 0;
 }
 
 static int parse_line(const char *buf, int lineno, cra_policy_t *p,
@@ -305,6 +312,7 @@ static int parse_line(const char *buf, int lineno, cra_policy_t *p,
     case PK_MAX_KEV_AGE: has = &p->has_max_kev_age_days; break;
     case PK_ALLOWED_LICENSES: has = &p->has_allowed_licenses; break;
     case PK_DENIED_LICENSES: has = &p->has_denied_licenses; break;
+    case PK_REQUIRED_ALGORITHMS: has = &p->has_required_algorithms; break;
     default: break;
     }
     if (has && *has) {
@@ -385,6 +393,33 @@ static int parse_line(const char *buf, int lineno, cra_policy_t *p,
         }
         break;
     }
+    case PK_REQUIRED_ALGORITHMS: {
+        int n = 0;
+        if (parse_string_array(&pcur, p->required_algorithms, &n, lineno, key,
+                               err, err_sz) != 0)
+            return -1;
+        for (int i = 0; i < n; i++) {
+            if (!policy_alg_valid(p->required_algorithms[i])) {
+                pol_err(err, err_sz,
+                        "line %d: key '%s' has unknown algorithm '%s' "
+                        "(expected ed25519, ml-dsa-65, hss-lms or xmss)",
+                        lineno, key, p->required_algorithms[i]);
+                return -1;
+            }
+            for (int j = 0; j < i; j++) {
+                if (strcmp(p->required_algorithms[i],
+                           p->required_algorithms[j]) == 0) {
+                    pol_err(err, err_sz,
+                            "line %d: key '%s' lists algorithm '%s' twice",
+                            lineno, key, p->required_algorithms[i]);
+                    return -1;
+                }
+            }
+        }
+        p->n_required_algorithms = n;
+        p->has_required_algorithms = 1;
+        break;
+    }
     default:
         return -1;
     }
@@ -436,21 +471,24 @@ int cra_policy_load(const char *path, cra_policy_t *p,
         pol_err(err, err_sz, "missing policy path");
         return -1;
     }
-    if (stat(path, &st) != 0) {
+    f = fopen(path, "rb");
+    if (!f) {
+        pol_err(err, err_sz, "missing or unreadable");
+        return -1;
+    }
+    if (fstat(fileno(f), &st) != 0) {
+        fclose(f);
         pol_err(err, err_sz, "missing or unreadable");
         return -1;
     }
     if (!S_ISREG(st.st_mode)) {
+        fclose(f);
         pol_err(err, err_sz, "not a regular file");
         return -1;
     }
     if (st.st_size < 0 || (unsigned long long)st.st_size > POLICY_MAX_BYTES) {
+        fclose(f);
         pol_err(err, err_sz, "too large (max %u bytes)", POLICY_MAX_BYTES);
-        return -1;
-    }
-    f = fopen(path, "rb");
-    if (!f) {
-        pol_err(err, err_sz, "missing or unreadable");
         return -1;
     }
     len = (size_t)st.st_size;

@@ -33,7 +33,7 @@ The only quantum-vulnerable primitive in cra-kit is Ed25519 used for signatures.
 - **HSS/LMS** (RFC 8554) via vendored Cisco hash-sigs: HSS levels=2, `LMS_SHA256_M32_H5` at both levels, `LMOTS_SHA256_N32_W8`; public key 60 bytes, signature 2644 bytes, private state blob 536 bytes, capacity 1024 signatures.
 - **XMSS** (RFC 8391) via the vendored XMSS reference implementation: `XMSS-SHA2_10_256` (OID `0x00000001`); public key 68 bytes, private key 136 bytes, signature 2500 bytes, 1023 usable signatures (the final tree index is reserved as an exhausted marker).
 - **DSSE signatures** carry an `alg` field (`ed25519`, `ml-dsa-65`, `hss-lms` or `xmss`) and the key identifier. Verification accepts `--pub` (Ed25519 key or keyring), `--pq-pub`, `--lms-pub` and `--xmss-pub`; unknown algorithms and wrong lengths fail closed.
-- **Signing**: `keygen --pq-out pq.pem --pq-pub pqpub.pem` generates ML-DSA-65 keys; `--lms-out/--lms-pub` and `--xmss-out/--xmss-pub` generate stateful key pairs. `sbom` and `sign` accept `--pq-key`, `--lms-key` and `--xmss-key` alongside `--key`. Verify with `--min-signatures N` and the corresponding public keys (for example `--pub key.pub --pq-pub pqpub.pem --lms-pub lms.pub.pem --xmss-pub xmss.pub.pem --min-signatures 4`).
+- **Signing**: `keygen --pq-out pq.pem --pq-pub pqpub.pem` generates ML-DSA-65 keys; `--lms-out/--lms-pub` and `--xmss-out/--xmss-pub` generate stateful key pairs. `sbom` and `sign` accept `--pq-key`, `--lms-key` and `--xmss-key` alongside `--key`. Verify with `--min-signatures N` and the corresponding public keys (for example `--pub key.pub --pq-pub pqpub.pem --lms-pub lms.pub.pem --xmss-pub xmss.pub.pem --min-signatures 4`). Policy files can require specific algorithms with `required_algorithms = ["ed25519", "ml-dsa-65", ...]`; a missing required algorithm fails `check` with exit 2 under `CRA-POLICY`.
 - **Stateful key handling**: HSS/LMS and XMSS signing takes an exclusive advisory lock on `<keyfile>.lock`, advances the index, and atomically rewrites the private key (temporary file, `0600`, fsync, rename, directory fsync) before writing output. Exhausted keys fail closed. Stateful keys must not be cloned or restored from stale backups.
 - **Key protection**: `--passphrase-file` encrypts Ed25519, ML-DSA-65, HSS/LMS and XMSS private keys with Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305.
 - **Hashes**: SHA-256 and SHA-512 (FIPS 180-4, in-tree, known-answer tested).
@@ -44,9 +44,9 @@ The only quantum-vulnerable primitive in cra-kit is Ed25519 used for signatures.
 
 ## 5.5 Remaining post-quantum work
 
-- Algorithm-specific policy constraints (for example requiring ML-DSA-65 or HSS/LMS/XMSS explicitly, not only a signature count).
 - ML-DSA-87 is intentionally not used as a default; its 4627-byte signature is unsuitable for constrained targets.
 - Hardware-backed stateful key storage (HSM/PKCS#11) for HSS/LMS and XMSS; current state persistence is file-based with advisory locking.
+- Online signature-transparency or remote revocation distribution is out of scope for the offline tool; revocation lists are local trust-directory inputs.
 
 ## 5.6 Statement for the Technical File
 

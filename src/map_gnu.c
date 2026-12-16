@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#define _POSIX_C_SOURCE 200809L
 /*
  * GNU ld / LLD linker-map parser.
  *
@@ -120,11 +121,13 @@ int map_parse_gnu(const char *map_path, cra_component_t *out, size_t cap, size_t
     if (!map_path || !*map_path) return 0; /* no map = 0 components */
     if (!out || cap == 0) return -1;
     struct stat st;
-    if (stat(map_path, &st) != 0) return -1;
-    if (!S_ISREG(st.st_mode)) return -1;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) return -1;
     FILE *f = fopen(map_path, "r");
     if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (unsigned long long)st.st_size > MAP_SIZE_CAP) {
+        fclose(f);
+        return -1;
+    }
 
     char line[LINE_BUF];
     size_t n = 0;

@@ -154,6 +154,42 @@ with tempfile.TemporaryDirectory() as td:
              "--pub", "p1.pem", "--pq-pub", "pq1pub.pem"], td, 0)
     assert "2 valid" in r.stdout and "policy" in r.stdout, r.stdout
 
+# ---------- required_algorithms ----------
+with tempfile.TemporaryDirectory() as td:
+    write_sbom(td, [comp("alpha", [{"license": {"id": "MIT"}}])])
+    run(["keygen", "--out", "k.pem", "--pub", "p.pem",
+         "--pq-out", "pq.pem", "--pq-pub", "pqpub.pem"], td, 0)
+    run(["sign", "sbom.cdx.json", "--key", "k.pem"], td, 0)
+    write_policy(td, 'required_algorithms = ["ed25519"]\n')
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.sig", "--pub", "p.pem"], td, 0)
+    assert "policy .crakit/policy.toml passed" in r.stdout, r.stdout
+    # required algorithms imply signature evidence is required
+    write_policy(td, 'required_algorithms = ["ml-dsa-65"]\n')
+    r = run(["check", "--sbom", "sbom.cdx.json"], td, 2)
+    assert "check: FAIL — policy" in r.stdout and "signature" in r.stdout, r.stdout
+    # detached Ed25519 cannot satisfy an ML-DSA-65 algorithm requirement
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.sig", "--pub", "p.pem"], td, 2)
+    assert "requires a valid signature with algorithm 'ml-dsa-65'" in r.stdout, r.stdout
+    # dual DSSE satisfies both required algorithms
+    run(["sign", "sbom.cdx.json", "--key", "k.pem", "--pq-key", "pq.pem"], td, 0)
+    write_policy(td, 'required_algorithms = ["ed25519", "ml-dsa-65"]\n')
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.dsse.json",
+             "--pub", "p.pem", "--pq-pub", "pqpub.pem"], td, 0)
+    assert "policy .crakit/policy.toml passed" in r.stdout, r.stdout
+    # missing stateful algorithms reported under CRA-POLICY, exit 2
+    write_policy(td, 'required_algorithms = ["ed25519", "hss-lms", "xmss"]\n')
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.dsse.json",
+             "--pub", "p.pem", "--pq-pub", "pqpub.pem",
+             "--sarif", "alg.sarif"], td, 2)
+    assert "algorithm 'hss-lms'" in r.stdout, r.stdout
+    assert "algorithm 'xmss'" in r.stdout, r.stdout
+    errs = sarif_errors(pathlib.Path(td, "alg.sarif"))
+    assert errs and all(e["ruleId"] == "CRA-POLICY" for e in errs), errs
+
 # ---------- require_vex ----------
 with tempfile.TemporaryDirectory() as td:
     write_sbom(td, [comp("alpha", [{"license": {"id": "MIT"}}])])
@@ -292,6 +328,11 @@ with tempfile.TemporaryDirectory() as td:
         ("section", "[policy]\nrequire_vex = true\n"),
         ("trailing", "require_vex = true garbage\n"),
         ("bad escape", 'allowed_licenses = ["M\\x"]\n'),
+        ("unknown required algorithm",
+         'required_algorithms = ["ed25519", "rsa"]\n'),
+        ("duplicate required algorithm",
+         'required_algorithms = ["ed25519", "ed25519"]\n'),
+        ("required_algorithms wrong type", 'required_algorithms = "ed25519"\n'),
         ("leading zero", "min_signatures = 02\n"),
         ("negative", "min_signatures = -1\n"),
         ("overlong line", "# " + "x" * 5000 + "\n"),

@@ -102,7 +102,7 @@ int cmd_sbom(int argc, char **argv) {
     const char *pkg_db = NULL, *rpm_manifest = NULL;
     const char *lmskey = NULL, *xmsskey = NULL;
     const char *keys[8], *yocto[8];
-    int nkeys = 0, nyocto = 0;
+    int nkeys = 0, nyocto = 0, elf_deps = 0;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
         const char **dst = NULL;
@@ -141,11 +141,12 @@ int cmd_sbom(int argc, char **argv) {
         else if (strcmp(a, "--pq-key") == 0) dst = &pqkey;
         else if (strcmp(a, "--lms-key") == 0) dst = &lmskey;
         else if (strcmp(a, "--xmss-key") == 0) dst = &xmsskey;
+        else if (strcmp(a, "--elf-deps") == 0) { elf_deps = 1; continue; }
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
                    "[--build-log FILE] [--pkg-db DIR] [--rpm-manifest FILE] "
-                   "[--yocto-spdx FILE]... [--key key.pem]... [--pq-key pq.pem] "
-                   "[--lms-key lms.pem] [--xmss-key xmss.pem] "
+                   "[--yocto-spdx FILE]... [--elf-deps] [--key key.pem]... "
+                   "[--pq-key pq.pem] [--lms-key lms.pem] [--xmss-key xmss.pem] "
                    "[--cdx OUT] [--spdx OUT]\n");
             return 0;
         } else {
@@ -164,6 +165,10 @@ int cmd_sbom(int argc, char **argv) {
     }
     if (pqkey && nkeys == 0) {
         fprintf(stderr, "sbom: --pq-key requires at least one Ed25519 --key\n");
+        return CRA_EXIT_USAGE;
+    }
+    if (elf_deps && !binary) {
+        fprintf(stderr, "sbom: --elf-deps requires --binary\n");
         return CRA_EXIT_USAGE;
     }
 
@@ -255,8 +260,14 @@ int cmd_sbom(int argc, char **argv) {
             fprintf(stderr, "sbom: cannot hash binary %s\n", binary);
             return CRA_EXIT_POLICY_FAIL;
         }
-        if (elf_get_build_id(binary, build_id, sizeof(build_id)) != 0)
+        int elf_rc = elf_get_build_id(binary, build_id, sizeof(build_id));
+        if (elf_rc != 0) {
+            if (elf_deps) {
+                fprintf(stderr, "sbom: --elf-deps requires an ELF binary %s\n", binary);
+                return CRA_EXIT_POLICY_FAIL;
+            }
             build_id[0] = '\0'; /* non-ELF binary: hashes still valid */
+        }
         if (elf_get_meta(binary, &elfmeta) != 0)
             memset(&elfmeta, 0, sizeof(elfmeta));
     }
@@ -303,12 +314,6 @@ int cmd_sbom(int argc, char **argv) {
     else if (ccdb) dir_of(ccdb, search_dir, sizeof(search_dir));
     graph_finalize(&graph, search_dir[0] ? search_dir : NULL);
 
-    FILE *f = fopen(cdx, "w");
-    if (!f) {
-        fprintf(stderr, "sbom: cannot write %s\n", cdx);
-        return CRA_EXIT_POLICY_FAIL;
-    }
-
     const char *root_name = binary ? base_name(binary) : "firmware";
     char root_ref[160];
     {
@@ -318,6 +323,39 @@ int cmd_sbom(int argc, char **argv) {
         char hex[65];
         cra_sha256_hex(canon, strlen(canon), hex);
         snprintf(root_ref, sizeof(root_ref), "urn:cra-kit:root:%.16s", hex);
+    }
+
+    /* Optional ELF DT_NEEDED edges: add external components for needed
+     * shared objects not already represented, and depend on them from
+     * the root component. Names are sonames from the ELF only. */
+    static char elf_refs[CRA_ELF_META_MAX_NEEDED][160];
+    int elf_dep_meta[CRA_ELF_META_MAX_NEEDED];
+    size_t elf_ndeps = 0;
+    if (elf_deps) {
+        for (size_t i = 0; i < elfmeta.needed_n; i++) {
+            const char *nm = elfmeta.needed[i];
+            int exists = 0;
+            for (size_t k = 0; k < graph.n; k++) {
+                const char *cname = graph.items[k].identity_known
+                                         ? graph.items[k].identity_name
+                                         : graph.items[k].name;
+                if (strcmp(cname, nm) == 0) { exists = 1; break; }
+            }
+            if (exists) continue;
+            char canon[768], hex[65];
+            snprintf(canon, sizeof canon, "elf-needed|%s|%s", root_ref, nm);
+            cra_sha256_hex(canon, strlen(canon), hex);
+            snprintf(elf_refs[elf_ndeps], sizeof elf_refs[0],
+                     "urn:cra-kit:elf-needed:%.16s", hex);
+            elf_dep_meta[elf_ndeps] = (int)i;
+            elf_ndeps++;
+        }
+    }
+
+    FILE *f = fopen(cdx, "w");
+    if (!f) {
+        fprintf(stderr, "sbom: cannot write %s\n", cdx);
+        return CRA_EXIT_POLICY_FAIL;
     }
 
     fprintf(f, "{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"version\": 1,\n");
@@ -359,9 +397,11 @@ int cmd_sbom(int argc, char **argv) {
     fprintf(f, "]}\n  },\n");
 
     fprintf(f, "  \"components\": [");
+    int cfirst = 1;
     for (size_t i = 0; i < graph.n; i++) {
         cra_graph_component_t *c = &graph.items[i];
-        fprintf(f, "%s\n    {\"type\": \"library\", \"bom-ref\": ", i ? "," : "");
+        fprintf(f, "%s\n    {\"type\": \"library\", \"bom-ref\": ", cfirst ? "" : ",");
+        cfirst = 0;
         json_str(f, c->bom_ref);
         fprintf(f, ", \"name\": ");
         json_str(f, c->identity_known ? c->identity_name : c->name);
@@ -405,14 +445,37 @@ int cmd_sbom(int argc, char **argv) {
         if (c->identity_known) property(f, "cra:component-file", c->name, &pfirst);
         fprintf(f, "]}");
     }
-    fprintf(f, "%s],\n", graph.n ? "\n  " : "");
+    for (size_t e = 0; e < elf_ndeps; e++) {
+        const char *nm = elfmeta.needed[elf_dep_meta[e]];
+        fprintf(f, "%s\n    {\"type\": \"library\", \"bom-ref\": ", cfirst ? "" : ",");
+        cfirst = 0;
+        json_str(f, elf_refs[e]);
+        fprintf(f, ", \"name\": ");
+        json_str(f, nm);
+        fprintf(f, ", \"supplier\": {\"name\": \"NOASSERTION\"}");
+        fprintf(f, ", \"licenses\": [{\"license\": {\"name\": \"NOASSERTION\"}}]");
+        fprintf(f, ", \"properties\": [");
+        int pfirst = 1;
+        property(f, "cra:origin", "elf-needed", &pfirst);
+        property(f, "cra:identity", "unknown", &pfirst);
+        property(f, "cra:elf-needed", "true", &pfirst);
+        fprintf(f, "]}");
+    }
+    fprintf(f, "%s],\n", cfirst ? "" : "\n  ");
 
     fprintf(f, "  \"dependencies\": [{\"ref\": ");
     json_str(f, root_ref);
     fprintf(f, ", \"dependsOn\": [");
+    int dfirst = 1;
     for (size_t i = 0; i < graph.n; i++) {
-        if (i) fprintf(f, ", ");
+        if (!dfirst) fprintf(f, ", ");
         json_str(f, graph.items[i].bom_ref);
+        dfirst = 0;
+    }
+    for (size_t e = 0; e < elf_ndeps; e++) {
+        if (!dfirst) fprintf(f, ", ");
+        json_str(f, elf_refs[e]);
+        dfirst = 0;
     }
     fprintf(f, "]}]\n}\n");
     if (fclose(f) != 0) {
@@ -426,8 +489,8 @@ int cmd_sbom(int argc, char **argv) {
         if (graph.items[i].identity_known) known++;
     }
     printf("cra-kit sbom: map=%zu ccdb=%zu build-log=%zu components=%zu "
-           "(%zu hashed, %zu known-identity) owned=%zu binary=%s build-id=%s -> %s\n",
-           map_n, ccdb_entries, log_tokens, graph.n, hashed, known, owned,
+           "(%zu hashed, %zu known-identity) owned=%zu elf-deps=%zu binary=%s build-id=%s -> %s\n",
+           map_n, ccdb_entries, log_tokens, graph.n, hashed, known, owned, elf_ndeps,
            binary ? root_name : "(none)",
            build_id[0] ? build_id : "(none)", cdx);
 
@@ -494,18 +557,32 @@ int cmd_sbom(int argc, char **argv) {
             }
             fprintf(sf, "\n    }");
         }
+        for (size_t e = 0; e < elf_ndeps; e++) {
+            const char *nm = elfmeta.needed[elf_dep_meta[e]];
+            fprintf(sf, ",\n    {\n      \"SPDXID\": \"SPDXRef-Package-ElfNeeded-%zu\",\n      \"name\": ", e);
+            json_str(sf, nm);
+            fprintf(sf, ",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n"
+                        "      \"licenseConcluded\": \"NOASSERTION\",\n"
+                        "      \"licenseDeclared\": \"NOASSERTION\",\n"
+                        "      \"copyrightText\": \"NOASSERTION\",\n"
+                        "      \"supplier\": \"NOASSERTION\"");
+            fprintf(sf, "\n    }");
+        }
         fprintf(sf, "\n  ],\n  \"relationships\": [\n"
                     "    {\"spdxElementId\": \"SPDXRef-DOCUMENT\", \"relationshipType\": \"DESCRIBES\", "
                     "\"relatedSpdxElement\": \"SPDXRef-Package-root\"}");
         for (size_t i = 0; i < graph.n; i++)
             fprintf(sf, ",\n    {\"spdxElementId\": \"SPDXRef-Package-root\", "
                         "\"relationshipType\": \"DEPENDS_ON\", \"relatedSpdxElement\": \"SPDXRef-Package-%zu\"}", i);
+        for (size_t e = 0; e < elf_ndeps; e++)
+            fprintf(sf, ",\n    {\"spdxElementId\": \"SPDXRef-Package-root\", "
+                        "\"relationshipType\": \"DEPENDS_ON\", \"relatedSpdxElement\": \"SPDXRef-Package-ElfNeeded-%zu\"}", e);
         fprintf(sf, "\n  ]\n}\n");
         if (fclose(sf) != 0) {
             fprintf(stderr, "sbom: failed writing %s\n", spdx);
             return CRA_EXIT_POLICY_FAIL;
         }
-        printf("wrote %s (%zu packages, SPDX 2.3)\n", spdx, graph.n + 1);
+        printf("wrote %s (%zu packages, SPDX 2.3)\n", spdx, graph.n + 1 + elf_ndeps);
     }
 
     /* Sign CycloneDX output and, if requested, SPDX output when any key

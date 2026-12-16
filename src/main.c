@@ -9,7 +9,7 @@ void print_usage(void) {
     printf("  cra-kit <command> [options]\n");
     printf("\nCommands:\n");
     printf("  init     Create .crakit/ skeleton\n");
-    printf("  sbom     Build SBOM from map/binary/ccdb/ownership inputs [--key] [--lms-key] [--xmss-key]\n");
+    printf("  sbom     Build SBOM from map/binary/ccdb/ownership inputs [--elf-deps] [--key] [--lms-key] [--xmss-key]\n");
     printf("  vex      Triage (add/list/export)\n");
     printf("  check    CI gate: structural + signature + KEV/VEX/OSV + policy\n");
     printf("  verify   Verify offline (detached Ed25519 or DSSE: Ed25519/ML-DSA-65/HSS-LMS/XMSS)\n");

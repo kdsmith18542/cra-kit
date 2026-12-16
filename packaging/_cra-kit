@@ -60,6 +60,7 @@ _cra-kit() {
                         '--pkg-db[dpkg/apk sysroot directory]:dir:_files -/' \
                         '--rpm-manifest[rpm query manifest file]:file:_files' \
                         '*--yocto-spdx[Yocto SPDX JSON file (repeatable)]:file:_files' \
+                        '--elf-deps[Add DT_NEEDED components and dependency edges]:bool' \
                         '*--key[Ed25519 private key (repeatable)]:file:_files' \
                         '--pq-key[ML-DSA-65 private key]:file:_files' \
                         '--lms-key[HSS/LMS private key]:file:_files' \

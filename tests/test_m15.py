@@ -352,6 +352,41 @@ Removing Unused input sections from the image.
     assert rp.get("cra:elf-runpath") == "/opt/runpath/lib:/usr/lib", rp
     assert "cra:elf-producer" not in rp, rp
 
+    # ---------- optional ELF DT_NEEDED dependency components ----------
+    run(["sbom", "--binary", "stripped64.elf", "--elf-deps",
+         "--cdx", "elfdeps.cdx.json", "--spdx", "elfdeps.spdx.json"], td, 0)
+    d = json.loads((tdp / "elfdeps.cdx.json").read_text())
+    names = {c["name"] for c in d["components"]}
+    assert names == {"libc.so.6", "libm.so.6"}, names
+    rootref = d["metadata"]["component"]["bom-ref"]
+    deps = {x["ref"]: x["dependsOn"] for x in d["dependencies"]}
+    refs = [c["bom-ref"] for c in d["components"]]
+    assert len(set(refs)) == 2, refs
+    for c in d["components"]:
+        props = {p["name"]: p["value"] for p in c.get("properties", [])}
+        assert props.get("cra:origin") == "elf-needed", c
+        assert props.get("cra:identity") == "unknown", c
+        assert props.get("cra:elf-needed") == "true", c
+        assert c["bom-ref"] in deps[rootref], c
+        assert c["bom-ref"] != rootref, c
+    s = json.loads((tdp / "elfdeps.spdx.json").read_text())
+    assert {"libc.so.6", "libm.so.6"} <= {p["name"] for p in s["packages"]}, s
+    rels = {(x["spdxElementId"], x["relationshipType"], x["relatedSpdxElement"])
+            for x in s["relationships"]}
+    for i in range(2):
+        assert ("SPDXRef-Package-root", "DEPENDS_ON",
+                f"SPDXRef-Package-ElfNeeded-{i}") in rels, rels
+    # --elf-deps requires --binary and a valid ELF binary
+    run(["sbom", "--map", "arm.map", "--elf-deps", "--cdx", "x.cdx.json"],
+        td, expect=3)
+    pathlib.Path(td, "notelf2.bin").write_bytes(b"junk")
+    run(["sbom", "--binary", "notelf2.bin", "--elf-deps", "--cdx", "x.cdx.json"],
+        td, expect=2)
+    # directory paths are rejected as non-regular inputs
+    pathlib.Path(td, "adir").mkdir()
+    run(["sbom", "--binary", "adir", "--cdx", "x.cdx.json"], td, expect=2)
+    run(["sbom", "--map", "adir", "--cdx", "x.cdx.json"], td, expect=2)
+
     # ---------- synthetic ELF32 big-endian: RPATH + .comment + ext shnum ----------
     comment = (b"\x00  GCC: (BE) 12.2.0 \x00\n\x00"
                b"some\x01bad\x00clang version 17.0.0\x00")

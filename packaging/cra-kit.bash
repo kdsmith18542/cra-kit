@@ -49,7 +49,7 @@ _cra_kit() {
         keygen)
             opts="--out --pub --pq-out --pq-pub --lms-out --lms-pub --xmss-out --xmss-pub --passphrase-file --force -h --help" ;;
         sbom)
-            opts="--map --binary --ccdb --build-log --pkg-db --rpm-manifest --yocto-spdx --key --pq-key --lms-key --xmss-key --cdx --spdx -h --help" ;;
+            opts="--map --binary --ccdb --build-log --pkg-db --rpm-manifest --yocto-spdx --elf-deps --key --pq-key --lms-key --xmss-key --cdx --spdx -h --help" ;;
         sign)
             opts="--key --pq-key --lms-key --xmss-key --type -h --help" ;;
         verify)

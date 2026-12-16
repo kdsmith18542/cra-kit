@@ -5,6 +5,49 @@ All notable changes to cra-kit are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-16
+
+### Security
+
+- Eliminated all open CodeQL code-scanning alerts (22 → 0):
+  - Replaced 14 `stat()`-then-`fopen()` check/use patterns across input readers
+    (`util.c`, `crypto.c`, `ingest_cc.c`, `cmd_check.c`, `elfread.c`,
+    `map_gnu.c`, `map_other.c`, `map_arm.c`, `map_iar.c`, `pkgown.c`,
+    `policy.c`) with open-once-then-`fstat()` validation on the opened
+    descriptor, rejecting non-regular files and applying size caps to the
+    actual stream.
+  - Made 8 widening multiplications explicit in vendored Monocypher and
+    Cisco hash-sigs (`(u64)` / `(size_t)` casts before multiply; no behavior
+    change), documented in the vendor notes.
+- Hardened CI fuzz workflows with bounded apt retries and timeouts.
+
+### Added
+
+- Policy key `required_algorithms` (`.crakit/policy.toml`): array of
+  `ed25519`, `ml-dsa-65`, `hss-lms` and/or `xmss`; each listed algorithm
+  must have at least one valid non-revoked signature in DSSE verification.
+  Unknown or duplicate algorithm names fail closed; missing algorithms fail
+  `check` with exit `2` under `CRA-POLICY`. `required_algorithms` implies
+  signature evidence is required.
+- `sbom --elf-deps`: adds each `DT_NEEDED` shared-library soname from an ELF
+  `--binary` as an external `library` component (deterministic
+  `urn:cra-kit:elf-needed:` bom-ref, NOASSERTION supplier/license,
+  `cra:origin=elf-needed`) with a root `dependsOn` edge, plus matching SPDX
+  packages and `DEPENDS_ON` relationships. Requires `--binary` naming a valid
+  ELF file.
+- Weekly extended fuzzing workflow (`fuzz-weekly.yml`): 1800 seconds per
+  target for map parser, vulnerability matcher and signature/DSSE parser.
+
+### Changed
+
+- `check` signature verification reports algorithm counts before applying
+  `required_algorithms` policy checks, so policy failures are reported under
+  `CRA-POLICY` with exit code `2` while invalid/threshold signature failures
+  remain exit code `4`.
+- Documentation, man page, completions and tests updated for required
+  algorithms, ELF dependency components, security fixes and the fuzzing
+  schedule.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added
@@ -104,5 +147,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libFuzzer targets with nightly fuzzing, and a 50kLOC performance
   benchmark.
 
+[1.2.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/kdsmith18542/cra-kit/releases/tag/v1.0.0

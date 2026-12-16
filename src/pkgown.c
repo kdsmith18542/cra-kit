@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#define _POSIX_C_SOURCE 200809L
 /*
  * Build-input driven package ownership database for `cra-kit sbom`:
  * dpkg sysroot, apk sysroot, rpm query manifest, Yocto SPDX JSON.
@@ -204,12 +205,13 @@ static int read_line(FILE *f, char *buf, size_t buf_sz) {
 
 static int open_regular_bounded(const char *path, FILE **out, struct stat *st) {
     if (!path || !*path || !out) return -1;
-    if (stat(path, st) != 0) return -1;
-    if (!S_ISREG(st->st_mode)) return -1;
-    if (st->st_size < 0 || (unsigned long long)st->st_size > PKGOWN_SIZE_CAP)
-        return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
+    if (fstat(fileno(f), st) != 0 || !S_ISREG(st->st_mode) ||
+        st->st_size < 0 || (unsigned long long)st->st_size > PKGOWN_SIZE_CAP) {
+        fclose(f);
+        return -1;
+    }
     *out = f;
     return 0;
 }

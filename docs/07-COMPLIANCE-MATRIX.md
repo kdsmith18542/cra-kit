@@ -4,7 +4,7 @@
 
 | CRA obligation | cra-kit feature | Evidence artifact |
 |---|---|---|
-| Annex I Part II: identify and document components in a machine-readable SBOM | `sbom` from build truth (GNU/LLD, ARM armlink/Keil and IAR maps, `compile_commands.json`, build log, ELF metadata); CycloneDX 1.6 and SPDX 2.3 output | `sbom.cdx.json`, `sbom.spdx.json` |
+| Annex I Part II: identify and document components in a machine-readable SBOM | `sbom` from build truth (GNU/LLD, ARM armlink/Keil and IAR maps, `compile_commands.json`, build log, ELF metadata including optional `--elf-deps` `DT_NEEDED` dependencies); CycloneDX 1.6 and SPDX 2.3 output | `sbom.cdx.json`, `sbom.spdx.json` |
 | Art. 13(5) due diligence on components | version, hash, purl and supplier/license when vendored or owned by a package (dpkg/apk/rpm, Yocto SPDX); comparison via `diff`; license policy rules | SBOM, diff output, policy result |
 | Art. 13(6) report fixes upstream | `vex export` provides triage and affected-product references | `vex.json` |
 | Art. 14 reporting (24h/72h) | `check` with `--vuln` (OSV-style records) and `--kev` (CISA KEV) against component versions, with VEX triage | `check` output, VEX store |
