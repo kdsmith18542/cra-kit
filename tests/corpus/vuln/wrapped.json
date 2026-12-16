@@ -1,0 +1,1 @@
+{"vulns":[{"id":"GHSA-wrap","aliases":["CVE-2026-2"],"affected":[{"package":{"name":"mavlink"},"versions":["2.0.0"]}]}]}
