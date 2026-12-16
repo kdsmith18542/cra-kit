@@ -28,10 +28,12 @@ set(SOURCES
   src/crypto.c
   src/ed25519.c
   src/keys.c
+  vendor/monocypher/monocypher.c
+  vendor/monocypher/monocypher-ed25519.c
 )
 
 add_executable(cra-kit ${SOURCES})
-target_include_directories(cra-kit PRIVATE src include)
+target_include_directories(cra-kit PRIVATE src include vendor/monocypher)
 
 # Reproducible: no build timestamp in binary
 target_compile_definitions(cra-kit PRIVATE CRA_KIT_VERSION="${PROJECT_VERSION}")
@@ -59,8 +61,10 @@ add_executable(test_ed25519
   tests/test_ed25519.c
   src/ed25519.c
   src/crypto.c
+  vendor/monocypher/monocypher.c
+  vendor/monocypher/monocypher-ed25519.c
 )
-target_include_directories(test_ed25519 PRIVATE src)
+target_include_directories(test_ed25519 PRIVATE src vendor/monocypher)
 add_test(NAME unit_ed25519 COMMAND test_ed25519)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
