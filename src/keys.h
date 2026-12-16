@@ -26,4 +26,23 @@ void cra_keyid_hex(const uint8_t pk[32], char out[17]);
 int cra_sig_save(const char *path, const uint8_t sig[64]);
 int cra_sig_load(const char *path, uint8_t sig[64]);
 
+/* DSSE PAE: "DSSEv1 <len(type)> <type> <len(payload)> <payload>".
+ * Returns malloc'd buffer (caller frees), NULL on error. */
+unsigned char *cra_dsse_pae(const char *payload_type, const unsigned char *payload,
+                            size_t payload_len, size_t *out_len);
+
+/* Write a DSSE envelope JSON signing `payload` (Ed25519). Returns 0 ok. */
+int cra_dsse_write(const char *path, const char *payload_type,
+                   const unsigned char *payload, size_t payload_len,
+                   const uint8_t pk[32], const uint8_t sk[64]);
+
+/* Verify `data` against a signature file: detached (hex or base64,
+ * 64-byte Ed25519) or DSSE envelope JSON (detected by leading '{').
+ * For DSSE, payloadType/payload must match `data` byte-for-byte.
+ * Returns 0 on success, -1 on any failure. keyid_out (optional) gets
+ * the 16-hex key id of the public key that verified. */
+int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
+                         const unsigned char *data, size_t len,
+                         char *keyid_out, size_t keyid_sz);
+
 #endif

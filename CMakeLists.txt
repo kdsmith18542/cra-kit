@@ -87,4 +87,7 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME m4_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m4.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m5_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m5.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 endif()

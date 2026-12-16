@@ -83,19 +83,20 @@ static void property(FILE *f, const char *name, const char *value, int *first) {
 
 int cmd_sbom(int argc, char **argv) {
     const char *map = NULL, *binary = NULL, *cdx = "sbom.cdx.json";
-    const char *ccdb = NULL, *buildlog = NULL, *key = NULL;
+    const char *ccdb = NULL, *buildlog = NULL, *key = NULL, *spdx = NULL;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
         const char **dst = NULL;
         if (strcmp(a, "--map") == 0) dst = &map;
         else if (strcmp(a, "--binary") == 0) dst = &binary;
         else if (strcmp(a, "--cdx") == 0) dst = &cdx;
+        else if (strcmp(a, "--spdx") == 0) dst = &spdx;
         else if (strcmp(a, "--ccdb") == 0) dst = &ccdb;
         else if (strcmp(a, "--build-log") == 0) dst = &buildlog;
         else if (strcmp(a, "--key") == 0) dst = &key;
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
-                   "[--build-log FILE] [--key key.pem] [--cdx OUT]\n");
+                   "[--build-log FILE] [--key key.pem] [--cdx OUT] [--spdx OUT]\n");
             return 0;
         } else {
             fprintf(stderr, "sbom: unknown option %s\n", a);
@@ -264,8 +265,76 @@ int cmd_sbom(int argc, char **argv) {
            binary ? root_name : "(none)",
            build_id[0] ? build_id : "(none)", cdx);
 
-    /* Optional Ed25519 detached signature: <cdx>.sig (hex). Signs the
-     * exact bytes written above; deterministic for the same key+bytes. */
+    /* Optional SPDX 2.3 JSON output (deterministic; uses SOURCE_DATE_EPOCH). */
+    if (spdx) {
+        char ns_hex[65], canon[600], today[11];
+        snprintf(canon, sizeof canon, "spdx|%s|%s", root_name,
+                 bin_sha256[0] ? bin_sha256 : "no-binary");
+        cra_sha256_hex(canon, strlen(canon), ns_hex);
+        cra_today(today);
+        FILE *sf = fopen(spdx, "w");
+        if (!sf) { fprintf(stderr, "sbom: cannot write %s\n", spdx); return CRA_EXIT_POLICY_FAIL; }
+        fprintf(sf, "{\n  \"spdxVersion\": \"SPDX-2.3\",\n  \"dataLicense\": \"CC0-1.0\",\n");
+        fprintf(sf, "  \"SPDXID\": \"SPDXRef-DOCUMENT\",\n  \"name\": ");
+        json_str(sf, root_name);
+        fprintf(sf, ",\n  \"documentNamespace\": \"https://cra-kit.invalid/spdx/%s\",\n", ns_hex);
+        fprintf(sf, "  \"creationInfo\": {\"created\": \"%sT00:00:00Z\", "
+                    "\"creators\": [\"Tool: cra-kit-%s\"]},\n", today, CRA_VERSION);
+        fprintf(sf, "  \"packages\": [\n");
+        fprintf(sf, "    {\n      \"SPDXID\": \"SPDXRef-Package-root\",\n      \"name\": ");
+        json_str(sf, root_name);
+        fprintf(sf, ",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n"
+                    "      \"licenseConcluded\": \"NOASSERTION\",\n"
+                    "      \"licenseDeclared\": \"NOASSERTION\",\n"
+                    "      \"copyrightText\": \"NOASSERTION\",\n"
+                    "      \"supplier\": \"NOASSERTION\"");
+        if (bin_sha256[0])
+            fprintf(sf, ",\n      \"checksums\": [{\"algorithm\": \"SHA256\", \"checksumValue\": \"%s\"}, "
+                        "{\"algorithm\": \"SHA512\", \"checksumValue\": \"%s\"}]",
+                    bin_sha256, bin_sha512);
+        fprintf(sf, "\n    }");
+        for (size_t i = 0; i < graph.n; i++) {
+            cra_graph_component_t *c = &graph.items[i];
+            fprintf(sf, ",\n    {\n      \"SPDXID\": \"SPDXRef-Package-%zu\",\n      \"name\": ", i);
+            json_str(sf, c->identity_known ? c->identity_name : c->name);
+            if (c->identity_known && c->version[0]) {
+                fprintf(sf, ",\n      \"versionInfo\": ");
+                json_str(sf, c->version);
+            }
+            fprintf(sf, ",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n"
+                        "      \"licenseConcluded\": \"NOASSERTION\",\n"
+                        "      \"licenseDeclared\": \"NOASSERTION\",\n"
+                        "      \"copyrightText\": \"NOASSERTION\",\n"
+                        "      \"supplier\": \"NOASSERTION\"");
+            if (c->sha256[0])
+                fprintf(sf, ",\n      \"checksums\": [{\"algorithm\": \"SHA256\", \"checksumValue\": \"%s\"}]",
+                        c->sha256);
+            if (c->purl[0]) {
+                fprintf(sf, ",\n      \"externalRefs\": [{\"referenceCategory\": \"PACKAGE-MANAGER\", "
+                            "\"referenceType\": \"purl\", \"referenceLocator\": ");
+                json_str(sf, c->purl);
+                fprintf(sf, "}]");
+            }
+            fprintf(sf, "\n    }");
+        }
+        fprintf(sf, "\n  ],\n  \"relationships\": [\n"
+                    "    {\"spdxElementId\": \"SPDXRef-DOCUMENT\", \"relationshipType\": \"DESCRIBES\", "
+                    "\"relatedSpdxElement\": \"SPDXRef-Package-root\"}");
+        for (size_t i = 0; i < graph.n; i++)
+            fprintf(sf, ",\n    {\"spdxElementId\": \"SPDXRef-Package-root\", "
+                        "\"relationshipType\": \"DEPENDS_ON\", \"relatedSpdxElement\": \"SPDXRef-Package-%zu\"}", i);
+        fprintf(sf, "\n  ]\n}\n");
+        if (fclose(sf) != 0) {
+            fprintf(stderr, "sbom: failed writing %s\n", spdx);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        printf("wrote %s (%zu packages, SPDX 2.3)\n", spdx, graph.n + 1);
+    }
+
+    /* Optional Ed25519 signatures when --key is given:
+     *  - <cdx>.sig       detached (hex, deterministic)
+     *  - <cdx>.dsse.json DSSE envelope over the same bytes
+     * Both sign the exact bytes written above. */
     if (key) {
         size_t clen = 0;
         char *bytes = cra_read_file(cdx, 256u * 1024u * 1024u, &clen);
@@ -281,13 +350,16 @@ int cmd_sbom(int argc, char **argv) {
         }
         cra_ed25519_keypair(seed, pk, sk);
         cra_ed25519_sign((const uint8_t *)bytes, clen, sk, sig);
-        char sigpath[1024];
-        if (snprintf(sigpath, sizeof(sigpath), "%s.sig", cdx) >= (int)sizeof(sigpath)) {
+        char sigpath[1024], dssepath[1024];
+        int bad = 0;
+        if (snprintf(sigpath, sizeof(sigpath), "%s.sig", cdx) >= (int)sizeof(sigpath) ||
+            snprintf(dssepath, sizeof(dssepath), "%s.dsse.json", cdx) >= (int)sizeof(dssepath)) {
             fprintf(stderr, "sbom: signature path too long\n");
-            free(bytes); memset(seed, 0, sizeof seed); memset(sk, 0, sizeof sk);
-            return CRA_EXIT_POLICY_FAIL;
+            bad = 1;
         }
-        int sret = cra_sig_save(sigpath, sig);
+        int sret = bad ? -1 : cra_sig_save(sigpath, sig);
+        int dret = bad ? -1 : cra_dsse_write(dssepath, "application/vnd.cyclonedx+json",
+                                             (const uint8_t *)bytes, clen, pk, sk);
         char keyid[17];
         cra_keyid_hex(pk, keyid);
         free(bytes);
@@ -296,7 +368,12 @@ int cmd_sbom(int argc, char **argv) {
             fprintf(stderr, "sbom: cannot write signature %s\n", sigpath);
             return CRA_EXIT_POLICY_FAIL;
         }
+        if (dret != 0) {
+            fprintf(stderr, "sbom: cannot write DSSE envelope %s\n", dssepath);
+            return CRA_EXIT_POLICY_FAIL;
+        }
         printf("signed: %s (Ed25519 key %s)\n", sigpath, keyid);
+        printf("dsse: %s (Ed25519 key %s)\n", dssepath, keyid);
     }
     return 0;
 }

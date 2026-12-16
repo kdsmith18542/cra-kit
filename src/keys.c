@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include "keys.h"
 #include "crypto.h"
+#include "ed25519.h"
 #include "util.h"
 
 static const char B64[] =
@@ -257,4 +258,139 @@ int cra_sig_load(const char *path, uint8_t sig[64]) {
         }
     }
     return rc;
+}
+
+/* ---- DSSE ---- */
+
+unsigned char *cra_dsse_pae(const char *payload_type, const unsigned char *payload,
+                            size_t payload_len, size_t *out_len) {
+    if (!payload_type || !*payload_type) return NULL;
+    char prefix[600];
+    int pn = snprintf(prefix, sizeof(prefix), "DSSEv1 %zu %s %zu ",
+                      strlen(payload_type), payload_type, payload_len);
+    if (pn < 0 || (size_t)pn >= sizeof(prefix)) return NULL;
+    size_t total = (size_t)pn + payload_len;
+    unsigned char *buf = malloc(total ? total : 1);
+    if (!buf) return NULL;
+    memcpy(buf, prefix, (size_t)pn);
+    if (payload_len) memcpy(buf + pn, payload, payload_len);
+    if (out_len) *out_len = total;
+    return buf;
+}
+
+/* Locate a JSON string value's raw range (no unescaping; our fields are
+ * base64 / token-safe). Returns 0 on success. */
+static int json_raw_string(const char *text, const char *key,
+                           const char **start, size_t *len) {
+    char pat[64];
+    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return -1;
+    const char *p = strstr(text, pat);
+    if (!p) return -1;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != ':') return -1;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return -1;
+    p++;
+    const char *e = strchr(p, '"');
+    if (!e) return -1;
+    *start = p;
+    *len = (size_t)(e - p);
+    return 0;
+}
+
+int cra_dsse_write(const char *path, const char *payload_type,
+                   const unsigned char *payload, size_t payload_len,
+                   const uint8_t pk[32], const uint8_t sk[64]) {
+    size_t pae_len = 0;
+    unsigned char *pae = cra_dsse_pae(payload_type, payload, payload_len, &pae_len);
+    if (!pae) return -1;
+    uint8_t sig[64];
+    cra_ed25519_sign(pae, pae_len, sk, sig);
+    memset(pae, 0, pae_len);
+    free(pae);
+
+    size_t b64_cap = ((payload_len + 2) / 3) * 4 + 8;
+    char *p64 = malloc(b64_cap);
+    if (!p64) return -1;
+    if (cra_b64_encode(payload, payload_len, p64, b64_cap) < 0) { free(p64); return -1; }
+    char s64[128], kid[17];
+    if (cra_b64_encode(sig, 64, s64, sizeof s64) < 0) { free(p64); return -1; }
+    cra_keyid_hex(pk, kid);
+
+    FILE *f = fopen(path, "w");
+    if (!f) { free(p64); return -1; }
+    int ok = 1;
+    if (fprintf(f, "{\n  \"payloadType\": \"%s\",\n  \"payload\": \"%s\",\n"
+                   "  \"signatures\": [\n    {\"keyid\": \"%s\", \"sig\": \"%s\"}\n  ]\n}\n",
+                payload_type, p64, kid, s64) < 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    free(p64);
+    return ok ? 0 : -1;
+}
+
+static int verify_detached(const char *sigpath, const uint8_t pk[32],
+                           const unsigned char *data, size_t len) {
+    uint8_t sig[64];
+    if (cra_sig_load(sigpath, sig) != 0) return -1;
+    return cra_ed25519_verify(data, len, pk, sig);
+}
+
+static int verify_dsse(const char *text, const uint8_t pk[32],
+                       const unsigned char *data, size_t len) {
+    char ptype[160] = "";
+    if (!cra_json_get_string(text, "payloadType", ptype, sizeof ptype) || !ptype[0])
+        return -1;
+    const char *p64 = NULL;
+    size_t p64len = 0;
+    if (json_raw_string(text, "payload", &p64, &p64len) != 0) return -1;
+    /* base64 decode payload (bounded by text we already read) */
+    size_t dec_cap = (p64len / 4 + 1) * 3;
+    unsigned char *dec = malloc(dec_cap ? dec_cap : 1);
+    if (!dec) return -1;
+    int dn = cra_b64_decode(p64, p64len, dec, dec_cap);
+    int rc = -1;
+    if (dn >= 0 && (size_t)dn == len && (len == 0 || memcmp(dec, data, len) == 0)) {
+        const char *s64 = NULL;
+        size_t s64len = 0;
+        if (json_raw_string(text, "sig", &s64, &s64len) == 0) {
+            unsigned char sig[96];
+            int sn = cra_b64_decode(s64, s64len, sig, sizeof sig);
+            if (sn == 64) {
+                size_t pae_len = 0;
+                unsigned char *pae = cra_dsse_pae(ptype, data, len, &pae_len);
+                if (pae) {
+                    if (cra_ed25519_verify(pae, pae_len, pk, sig) == 0) rc = 0;
+                    memset(pae, 0, pae_len);
+                    free(pae);
+                }
+            }
+        }
+    }
+    free(dec);
+    return rc;
+}
+
+int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
+                         const unsigned char *data, size_t len,
+                         char *keyid_out, size_t keyid_sz) {
+    uint8_t pk[32];
+    if (cra_key_load_public(pubpath, pk) != 0) return -1;
+    size_t slen = 0;
+    char *text = cra_read_file(sigpath, 300u * 1024u * 1024u, &slen);
+    if (!text) return -1;
+    const char *t = text;
+    while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r') t++;
+    int rc;
+    if (*t == '{') rc = verify_dsse(t, pk, data, len);
+    else rc = verify_detached(sigpath, pk, data, len);
+    free(text);
+    if (rc != 0) return -1;
+    if (keyid_out && keyid_sz >= 17) {
+        char kid[17];
+        cra_keyid_hex(pk, kid);
+        memcpy(keyid_out, kid, 17);
+    }
+    return 0;
 }
