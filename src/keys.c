@@ -2,14 +2,15 @@
 /*
  * Key & signature serialization for cra-kit.
  *  - Ed25519 keys: PKCS#8 / SPKI PEM (OpenSSL interoperable).
- *  - ML-DSA-65 keys: CRA-KIT PEM labels wrapping raw key bytes.
+ *  - ML-DSA-65 and stateful HSS/LMS + XMSS keys: CRA-KIT PEM labels
+ *    wrapping raw key bytes.
  *  - Optional private key encryption: Argon2id + XChaCha20-Poly1305
  *    (Monocypher). Passphrase comes from CRA_KIT_PASSPHRASE or
  *    CRA_KIT_PASSPHRASE_FILE when loading.
  *  - Signatures: detached Ed25519 hex/base64 and DSSE envelopes with an
- *    "alg" field per signature (ed25519 / ml-dsa-65), threshold counting
- *    of distinct valid signatures, keyring revocation (legacy
- *    revoked.txt and DSSE-signed revoked.json.dsse.json).
+ *    "alg" field per signature (ed25519 / ml-dsa-65 / hss-lms / xmss),
+ *    threshold counting of distinct valid signatures, keyring revocation
+ *    (legacy revoked.txt and DSSE-signed revoked.json.dsse.json).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -19,6 +20,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include "keys.h"
 #include "crypto.h"
@@ -83,25 +85,6 @@ int cra_b64_decode(const char *in, size_t n, unsigned char *out, size_t out_sz) 
     return (int)o;
 }
 
-int cra_random_bytes(void *buf, size_t n) {
-    unsigned char *p = buf;
-    size_t got = 0;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0) return -1;
-    while (got < n) {
-        ssize_t r = read(fd, p + got, n - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return -1;
-        }
-        if (r == 0) { close(fd); return -1; }
-        got += (size_t)r;
-    }
-    close(fd);
-    return 0;
-}
-
 /* PKCS#8 PrivateKeyInfo for Ed25519 (RFC 8410):
  * 30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 || seed[32] */
 static const unsigned char PKCS8_PREFIX[16] = {
@@ -138,13 +121,13 @@ static int write_file_mode(const char *path, const char *data, mode_t mode) {
     return 0;
 }
 
-static int pem_write(const char *path, const char *label,
-                     const unsigned char *der, size_t der_len, mode_t mode) {
+static int pem_serialize(const char *label, const unsigned char *der,
+                         size_t der_len, char **out, size_t *out_len) {
     size_t b64cap = ((der_len + 2) / 3) * 4 + 1;
     size_t pemcap;
     char *b64 = malloc(b64cap);
     char *pem;
-    int w, rc;
+    int w;
     if (!b64) return -1;
     if (cra_b64_encode(der, der_len, b64, b64cap) < 0) { free(b64); return -1; }
     pemcap = strlen(label) * 2 + strlen(b64) + 64;
@@ -154,7 +137,19 @@ static int pem_write(const char *path, const char *label,
                  label, b64, label);
     free(b64);
     if (w < 0 || (size_t)w >= pemcap) { free(pem); return -1; }
+    *out = pem;
+    if (out_len) *out_len = (size_t)w;
+    return 0;
+}
+
+static int pem_write(const char *path, const char *label,
+                     const unsigned char *der, size_t der_len, mode_t mode) {
+    char *pem = NULL;
+    size_t plen = 0;
+    int rc;
+    if (pem_serialize(label, der, der_len, &pem, &plen) != 0) return -1;
     rc = write_file_mode(path, pem, mode);
+    crypto_wipe(pem, plen);
     free(pem);
     return rc;
 }
@@ -225,8 +220,9 @@ static int derive_key(const char *pass, const uint8_t salt[16], uint8_t key[32])
     return 0;
 }
 
-static int write_encrypted_pem(const char *path, const char *label,
-                               const uint8_t *plain, size_t plen, const char *pass) {
+static int serialize_encrypted_pem(const char *label, const uint8_t *plain,
+                                   size_t plen, const char *pass,
+                                   char **out, size_t *out_len) {
     size_t total = ENC_OVERHEAD + plen;
     uint8_t *blob = malloc(total);
     uint8_t key[32];
@@ -242,19 +238,32 @@ static int write_encrypted_pem(const char *path, const char *label,
     crypto_aead_lock(blob + 45, blob + 45 + plen, key, blob + 21,
                      NULL, 0, plain, plen);
     crypto_wipe(key, sizeof key);
-    rc = pem_write(path, label, blob, total, 0600);
+    rc = pem_serialize(label, blob, total, out, out_len);
     crypto_wipe(blob, total);
     free(blob);
     return rc;
 }
 
-static int read_encrypted_pem(const char *text, const char *label,
-                              uint8_t *plain, size_t plain_sz, size_t *out_len) {
+static int write_encrypted_pem(const char *path, const char *label,
+                               const uint8_t *plain, size_t plen, const char *pass) {
+    char *pem = NULL;
+    size_t plen_pem = 0;
+    int rc;
+    if (serialize_encrypted_pem(label, plain, plen, pass, &pem, &plen_pem) != 0)
+        return -1;
+    rc = write_file_mode(path, pem, 0600);
+    crypto_wipe(pem, plen_pem);
+    free(pem);
+    return rc;
+}
+
+static int decrypt_encrypted_pem_with_pass(const char *text, const char *label,
+                                           uint8_t *plain, size_t plain_sz,
+                                           size_t *out_len, const char *pass) {
     const char *body;
     size_t blen, cap, plen;
     unsigned char *blob;
     int n;
-    char pass[256];
     uint8_t key[32];
     int rc;
 
@@ -269,25 +278,17 @@ static int read_encrypted_pem(const char *text, const char *label,
     }
     plen = (size_t)n - ENC_OVERHEAD;
     if (plen > plain_sz) { crypto_wipe(blob, (size_t)n); free(blob); return -1; }
-    if (get_passphrase(pass, sizeof pass) != 0) {
-        fprintf(stderr, "key: encrypted private key requires CRA_KIT_PASSPHRASE "
-                        "or CRA_KIT_PASSPHRASE_FILE\n");
-        crypto_wipe(blob, (size_t)n);
-        free(blob);
-        return -1;
-    }
     if (derive_key(pass, blob + 5, key) != 0) {
-        crypto_wipe(pass, sizeof pass);
         crypto_wipe(blob, (size_t)n);
         free(blob);
         return -1;
     }
-    crypto_wipe(pass, sizeof pass);
     rc = crypto_aead_unlock(plain, blob + 45 + plen, key, blob + 21,
                             NULL, 0, blob + 45, plen);
     crypto_wipe(key, sizeof key);
     if (rc != 0) {
         fprintf(stderr, "key: cannot decrypt private key (wrong passphrase or corrupted key)\n");
+        crypto_wipe(plain, plain_sz);
         crypto_wipe(blob, (size_t)n);
         free(blob);
         return -1;
@@ -296,6 +297,21 @@ static int read_encrypted_pem(const char *text, const char *label,
     crypto_wipe(blob, (size_t)n);
     free(blob);
     return 0;
+}
+
+static int read_encrypted_pem(const char *text, const char *label,
+                              uint8_t *plain, size_t plain_sz, size_t *out_len) {
+    char pass[256];
+    int rc;
+    if (get_passphrase(pass, sizeof pass) != 0) {
+        fprintf(stderr, "key: encrypted private key requires CRA_KIT_PASSPHRASE "
+                        "or CRA_KIT_PASSPHRASE_FILE\n");
+        return -1;
+    }
+    rc = decrypt_encrypted_pem_with_pass(text, label, plain, plain_sz,
+                                         out_len, pass);
+    crypto_wipe(pass, sizeof pass);
+    return rc;
 }
 
 /* ---- Ed25519 key files ---- */
@@ -425,6 +441,186 @@ int cra_mldsa_load_public(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]) {
     }
     free(text);
     return rc;
+}
+
+/* ---- HSS/LMS and XMSS key files ---- */
+
+#define LABEL_LMS_PRIV "CRA-KIT HSS-LMS PRIVATE KEY"
+#define LABEL_LMS_PRIV_ENC "CRA-KIT HSS-LMS ENCRYPTED PRIVATE KEY"
+#define LABEL_LMS_PUB "CRA-KIT HSS-LMS PUBLIC KEY"
+#define LABEL_XMSS_PRIV "CRA-KIT XMSS PRIVATE KEY"
+#define LABEL_XMSS_PRIV_ENC "CRA-KIT XMSS ENCRYPTED PRIVATE KEY"
+#define LABEL_XMSS_PUB "CRA-KIT XMSS PUBLIC KEY"
+
+typedef int (*blob_valid_fn)(const uint8_t *, size_t);
+
+static int stateful_load_private_file(const char *path,
+                                      const char *label_plain,
+                                      const char *label_enc,
+                                      uint8_t *out, size_t out_cap,
+                                      size_t exact_len, size_t *out_len,
+                                      blob_valid_fn valid,
+                                      int *encrypted,
+                                      char *pass_out, size_t pass_out_sz) {
+    size_t len = 0;
+    char *text;
+    const char *body;
+    size_t blen;
+    uint8_t tmp[1024];
+    int rc = -1;
+
+    if (!path || !*path || !out || out_cap < exact_len ||
+        exact_len > sizeof tmp)
+        return -1;
+    if (out_len) *out_len = 0;
+    if (encrypted) *encrypted = 0;
+    if (pass_out && pass_out_sz) pass_out[0] = '\0';
+    text = cra_read_file(path, 64 * 1024, &len);
+    if (!text) return -1;
+    if (pem_body_span(text, label_plain, &body, &blen) == 0) {
+        int n = cra_b64_decode(body, blen, tmp, sizeof tmp);
+        if (n == (int)exact_len && (!valid || valid(tmp, exact_len))) {
+            memcpy(out, tmp, exact_len);
+            if (out_len) *out_len = exact_len;
+            rc = 0;
+        }
+    } else if (pem_body_span(text, label_enc, &body, &blen) == 0) {
+        char local_pass[256];
+        const char *pass = local_pass;
+        size_t plen = 0;
+        if (pass_out && pass_out_sz) {
+            if (get_passphrase(pass_out, pass_out_sz) != 0) {
+                fprintf(stderr, "key: encrypted private key requires "
+                                "CRA_KIT_PASSPHRASE or CRA_KIT_PASSPHRASE_FILE\n");
+                crypto_wipe(tmp, sizeof tmp);
+                free(text);
+                return -1;
+            }
+            pass = pass_out;
+        } else if (get_passphrase(local_pass, sizeof local_pass) != 0) {
+            fprintf(stderr, "key: encrypted private key requires "
+                            "CRA_KIT_PASSPHRASE or CRA_KIT_PASSPHRASE_FILE\n");
+            crypto_wipe(tmp, sizeof tmp);
+            free(text);
+            return -1;
+        }
+        if (decrypt_encrypted_pem_with_pass(text, label_enc, tmp, sizeof tmp,
+                                            &plen, pass) == 0 &&
+            plen == exact_len && (!valid || valid(tmp, exact_len))) {
+            memcpy(out, tmp, exact_len);
+            if (out_len) *out_len = exact_len;
+            if (encrypted) *encrypted = 1;
+            rc = 0;
+        }
+        if (!(pass_out && pass_out_sz))
+            crypto_wipe(local_pass, sizeof local_pass);
+    }
+    crypto_wipe(tmp, sizeof tmp);
+    free(text);
+    return rc;
+}
+
+static int stateful_load_public_file(const char *path, const char *label,
+                                     uint8_t *out, size_t out_cap,
+                                     size_t exact_len, size_t *out_len,
+                                     blob_valid_fn valid) {
+    size_t len = 0;
+    char *text;
+    const char *body;
+    size_t blen;
+    uint8_t tmp[1024];
+    int rc = -1;
+
+    if (!path || !*path || !out || out_cap < exact_len ||
+        exact_len > sizeof tmp)
+        return -1;
+    if (out_len) *out_len = 0;
+    text = cra_read_file(path, 64 * 1024, &len);
+    if (!text) return -1;
+    if (pem_body_span(text, label, &body, &blen) == 0) {
+        int n = cra_b64_decode(body, blen, tmp, sizeof tmp);
+        if (n == (int)exact_len && (!valid || valid(tmp, exact_len))) {
+            memcpy(out, tmp, exact_len);
+            if (out_len) *out_len = exact_len;
+            rc = 0;
+        }
+    }
+    crypto_wipe(tmp, sizeof tmp);
+    free(text);
+    return rc;
+}
+
+static int stateful_save_private(const char *path, const char *label_plain,
+                                 const char *label_enc,
+                                 const uint8_t *priv, size_t priv_len,
+                                 size_t exact_len, const char *passphrase) {
+    if (!path || !*path || !priv || priv_len != exact_len) return -1;
+    if (passphrase) {
+        if (!*passphrase) return -1;
+        return write_encrypted_pem(path, label_enc, priv, priv_len, passphrase);
+    }
+    return pem_write(path, label_plain, priv, priv_len, 0600);
+}
+
+static int stateful_save_public(const char *path, const char *label,
+                                const uint8_t *pub, size_t pub_len,
+                                size_t exact_len) {
+    if (!path || !*path || !pub || pub_len != exact_len) return -1;
+    return pem_write(path, label, pub, pub_len, 0644);
+}
+
+int cra_lms_save_private(const char *path, const uint8_t *priv, size_t priv_len) {
+    return stateful_save_private(path, LABEL_LMS_PRIV, LABEL_LMS_PRIV_ENC,
+                                 priv, priv_len, CRA_LMS_PRIV_BYTES, NULL);
+}
+int cra_lms_save_private_enc(const char *path, const uint8_t *priv,
+                             size_t priv_len, const char *passphrase) {
+    return stateful_save_private(path, LABEL_LMS_PRIV, LABEL_LMS_PRIV_ENC,
+                                 priv, priv_len, CRA_LMS_PRIV_BYTES, passphrase);
+}
+int cra_lms_save_public(const char *path, const uint8_t *pub, size_t pub_len) {
+    return stateful_save_public(path, LABEL_LMS_PUB, pub, pub_len,
+                                CRA_LMS_PUB_BYTES);
+}
+int cra_lms_load_private(const char *path, uint8_t *priv, size_t priv_cap,
+                         size_t *priv_len) {
+    return stateful_load_private_file(path, LABEL_LMS_PRIV, LABEL_LMS_PRIV_ENC,
+                                      priv, priv_cap, CRA_LMS_PRIV_BYTES,
+                                      priv_len, cra_lms_private_valid,
+                                      NULL, NULL, 0);
+}
+int cra_lms_load_public(const char *path, uint8_t *pub, size_t pub_cap,
+                        size_t *pub_len) {
+    return stateful_load_public_file(path, LABEL_LMS_PUB, pub, pub_cap,
+                                     CRA_LMS_PUB_BYTES, pub_len,
+                                     cra_lms_public_valid);
+}
+int cra_xmss_save_private(const char *path, const uint8_t *priv, size_t priv_len) {
+    return stateful_save_private(path, LABEL_XMSS_PRIV, LABEL_XMSS_PRIV_ENC,
+                                 priv, priv_len, CRA_XMSS_PRIV_BYTES, NULL);
+}
+int cra_xmss_save_private_enc(const char *path, const uint8_t *priv,
+                              size_t priv_len, const char *passphrase) {
+    return stateful_save_private(path, LABEL_XMSS_PRIV, LABEL_XMSS_PRIV_ENC,
+                                 priv, priv_len, CRA_XMSS_PRIV_BYTES, passphrase);
+}
+int cra_xmss_save_public(const char *path, const uint8_t *pub, size_t pub_len) {
+    return stateful_save_public(path, LABEL_XMSS_PUB, pub, pub_len,
+                                CRA_XMSS_PUB_BYTES);
+}
+int cra_xmss_load_private(const char *path, uint8_t *priv, size_t priv_cap,
+                          size_t *priv_len) {
+    return stateful_load_private_file(path, LABEL_XMSS_PRIV,
+                                      LABEL_XMSS_PRIV_ENC,
+                                      priv, priv_cap, CRA_XMSS_PRIV_BYTES,
+                                      priv_len, cra_xmss_private_valid,
+                                      NULL, NULL, 0);
+}
+int cra_xmss_load_public(const char *path, uint8_t *pub, size_t pub_cap,
+                         size_t *pub_len) {
+    return stateful_load_public_file(path, LABEL_XMSS_PUB, pub, pub_cap,
+                                     CRA_XMSS_PUB_BYTES, pub_len,
+                                     cra_xmss_public_valid);
 }
 
 /* ---- keyid + detached signatures ---- */
@@ -565,79 +761,80 @@ static int json_raw_string_between(const char *start, const char *end, const cha
     return -1;
 }
 
-static int dsse_write_ex(const char *path, const char *payload_type,
-                         const unsigned char *payload, size_t payload_len,
-                         const uint8_t (*pks)[32], const uint8_t (*sks)[64], int nkeys,
-                         const uint8_t *pqpk, const uint8_t *pqsk) {
-    size_t pae_len = 0, b64_cap;
-    unsigned char *pae;
+typedef struct {
+    char keyid[17];
+    const char *alg;
+    const uint8_t *sig;
+    size_t siglen;
+} dsse_entry_t;
+
+static int dsse_write_entries(const char *path, const char *payload_type,
+                              const unsigned char *payload, size_t payload_len,
+                              const dsse_entry_t *entries, int nentries) {
+    size_t b64_cap;
     char *p64;
     FILE *f;
     int ok = 1, first = 1;
-    if (nkeys < 0 || nkeys > 8 || (pqsk && !pqpk)) return -1;
-    pae = cra_dsse_pae(payload_type, payload, payload_len, &pae_len);
-    if (!pae) return -1;
+    if (nentries < 0 || (nentries > 0 && !entries)) return -1;
+    if (!payload && payload_len) return -1;
+    if (payload_len > SIZE_MAX - 2 ||
+        ((payload_len + 2) / 3) > (SIZE_MAX - 8) / 4)
+        return -1;
     b64_cap = ((payload_len + 2) / 3) * 4 + 8;
     p64 = malloc(b64_cap);
-    if (!p64) { crypto_wipe(pae, pae_len); free(pae); return -1; }
+    if (!p64) return -1;
     if (cra_b64_encode(payload, payload_len, p64, b64_cap) < 0) {
-        crypto_wipe(pae, pae_len); free(pae); free(p64); return -1;
+        free(p64);
+        return -1;
     }
     f = fopen(path, "w");
-    if (!f) { crypto_wipe(pae, pae_len); free(pae); free(p64); return -1; }
+    if (!f) { free(p64); return -1; }
     if (fprintf(f, "{\n  \"payloadType\": \"%s\",\n  \"payload\": \"%s\",\n"
                    "  \"signatures\": [", payload_type, p64) < 0) ok = 0;
-    for (int i = 0; i < nkeys && ok; i++) {
-        uint8_t sig[64];
-        char s64[128], kid[17];
-        cra_ed25519_sign(pae, pae_len, sks[i], sig);
-        if (cra_b64_encode(sig, 64, s64, sizeof s64) < 0) { ok = 0; break; }
-        cra_keyid_hex(pks[i], kid);
-        if (fprintf(f, "%s\n    {\"keyid\": \"%s\", \"alg\": \"ed25519\", \"sig\": \"%s\"}",
-                    first ? "" : ",", kid, s64) < 0) ok = 0;
-        first = 0;
-    }
-    if (ok && pqsk) {
-        uint8_t *pqsig = malloc(CRA_MLDSA_SIG_BYTES);
-        char pqb64[4480], pqkid[17];
-        if (!pqsig) ok = 0;
-        else {
-            if (cra_mldsa_sign(pae, pae_len, pqsk, pqsig) != 0 ||
-                cra_b64_encode(pqsig, CRA_MLDSA_SIG_BYTES, pqb64, sizeof pqb64) < 0)
-                ok = 0;
-            crypto_wipe(pqsig, CRA_MLDSA_SIG_BYTES);
-            free(pqsig);
-            if (ok) {
-                cra_keyid_bytes(pqpk, CRA_MLDSA_PK_BYTES, pqkid);
-                if (fprintf(f, "%s\n    {\"keyid\": \"%s\", \"alg\": \"ml-dsa-65\", \"sig\": \"%s\"}",
-                            first ? "" : ",", pqkid, pqb64) < 0) ok = 0;
-                first = 0;
-            }
+    for (int i = 0; i < nentries && ok; i++) {
+        const dsse_entry_t *e = &entries[i];
+        size_t scap;
+        char *s64;
+        if (e->siglen > SIZE_MAX - 2 ||
+            ((e->siglen + 2) / 3) > (SIZE_MAX - 1) / 4) { ok = 0; break; }
+        scap = ((e->siglen + 2) / 3) * 4 + 1;
+        s64 = malloc(scap);
+        if (!s64) { ok = 0; break; }
+        if (cra_b64_encode(e->sig, e->siglen, s64, scap) < 0) {
+            free(s64);
+            ok = 0;
+            break;
         }
+        if (fprintf(f, "%s\n    {\"keyid\": \"%s\", \"alg\": \"%s\", \"sig\": \"%s\"}",
+                    first ? "" : ",", e->keyid, e->alg, s64) < 0)
+            ok = 0;
+        free(s64);
+        first = 0;
     }
     if (ok && fprintf(f, "\n  ]\n}\n") < 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
-    crypto_wipe(pae, pae_len);
-    free(pae);
     free(p64);
     return ok ? 0 : -1;
-}
-
-static int dsse_write_n(const char *path, const char *payload_type,
-                        const unsigned char *payload, size_t payload_len,
-                        const uint8_t (*pks)[32], const uint8_t (*sks)[64], int nkeys) {
-    return dsse_write_ex(path, payload_type, payload, payload_len, pks, sks, nkeys,
-                         NULL, NULL);
 }
 
 int cra_dsse_write(const char *path, const char *payload_type,
                    const unsigned char *payload, size_t payload_len,
                    const uint8_t pk[32], const uint8_t sk[64]) {
-    uint8_t pks[1][32], sks[1][64];
-    memcpy(pks[0], pk, 32);
-    memcpy(sks[0], sk, 64);
-    return dsse_write_n(path, payload_type, payload, payload_len,
-                        (const uint8_t (*)[32])pks, (const uint8_t (*)[64])sks, 1);
+    size_t pae_len = 0;
+    unsigned char *pae;
+    uint8_t sig[64];
+    dsse_entry_t e;
+    if (!pk || !sk) return -1;
+    pae = cra_dsse_pae(payload_type, payload, payload_len, &pae_len);
+    if (!pae) return -1;
+    cra_ed25519_sign(pae, pae_len, sk, sig);
+    crypto_wipe(pae, pae_len);
+    free(pae);
+    cra_keyid_hex(pk, e.keyid);
+    e.alg = "ed25519";
+    e.sig = sig;
+    e.siglen = sizeof sig;
+    return dsse_write_entries(path, payload_type, payload, payload_len, &e, 1);
 }
 
 /* Ed25519-only DSSE verification (used for signed revocation lists). */
@@ -712,6 +909,216 @@ static void dir_of_path(const char *path, char *out, size_t out_sz) {
     if (n >= out_sz) n = out_sz - 1;
     memcpy(out, path, n);
     out[n] = '\0';
+}
+
+/* ---- stateful key locking + atomic state persistence ---- */
+
+typedef struct {
+    char *path;
+    int fd;
+} key_lock_t;
+
+static int key_lock_acquire(const char *path, key_lock_t *lk) {
+    size_t n = strlen(path) + 6;
+    lk->path = NULL;
+    lk->fd = -1;
+    if (n < 6) return -1;
+    lk->path = malloc(n);
+    if (!lk->path) return -1;
+    if (snprintf(lk->path, n, "%s.lock", path) >= (int)n) {
+        free(lk->path);
+        lk->path = NULL;
+        return -1;
+    }
+    lk->fd = open(lk->path, O_RDWR | O_CREAT, 0600);
+    if (lk->fd < 0) {
+        free(lk->path);
+        lk->path = NULL;
+        return -1;
+    }
+    while (flock(lk->fd, LOCK_EX) != 0) {
+        if (errno == EINTR) continue;
+        close(lk->fd);
+        lk->fd = -1;
+        free(lk->path);
+        lk->path = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static void key_lock_release(key_lock_t *lk) {
+    if (lk->fd >= 0) {
+        flock(lk->fd, LOCK_UN);
+        close(lk->fd);
+        lk->fd = -1;
+    }
+    free(lk->path);
+    lk->path = NULL;
+}
+
+static int write_file_atomic_mode(const char *path, const char *data,
+                                  size_t len, mode_t mode) {
+    size_t plen = strlen(path);
+    char *tmp;
+    int fd;
+    int ok = 1;
+    size_t off = 0;
+    char dir[1024];
+    int dfd;
+
+    if (plen == 0 || plen > SIZE_MAX - 16) return -1;
+    tmp = malloc(plen + 16);
+    if (!tmp) return -1;
+    if (snprintf(tmp, plen + 16, "%s.tmp.XXXXXX", path) >= (int)(plen + 16)) {
+        free(tmp);
+        return -1;
+    }
+    fd = mkstemp(tmp);
+    if (fd < 0) { free(tmp); return -1; }
+    if (fchmod(fd, mode) != 0) ok = 0;
+    while (ok && off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+            break;
+        }
+        if (w == 0) { ok = 0; break; }
+        off += (size_t)w;
+    }
+    if (ok && fsync(fd) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    if (ok && rename(tmp, path) != 0) ok = 0;
+    if (!ok) {
+        unlink(tmp);
+        free(tmp);
+        return -1;
+    }
+    dir_of_path(path, dir, sizeof dir);
+    dfd = open(dir, O_RDONLY);
+    if (dfd >= 0) {
+        (void)fsync(dfd);
+        close(dfd);
+    }
+    free(tmp);
+    return 0;
+}
+
+typedef enum { SF_LMS = 0, SF_XMSS = 1 } sf_kind_t;
+
+static int serialize_stateful_private_pem(sf_kind_t kind, const uint8_t *priv,
+                                          size_t len, int encrypted,
+                                          const char *pass,
+                                          char **out, size_t *out_len) {
+    if (kind == SF_LMS) {
+        if (len != CRA_LMS_PRIV_BYTES) return -1;
+        if (encrypted) {
+            if (!pass || !*pass) return -1;
+            return serialize_encrypted_pem(LABEL_LMS_PRIV_ENC, priv, len,
+                                           pass, out, out_len);
+        }
+        return pem_serialize(LABEL_LMS_PRIV, priv, len, out, out_len);
+    }
+    if (len != CRA_XMSS_PRIV_BYTES) return -1;
+    if (encrypted) {
+        if (!pass || !*pass) return -1;
+        return serialize_encrypted_pem(LABEL_XMSS_PRIV_ENC, priv, len,
+                                       pass, out, out_len);
+    }
+    return pem_serialize(LABEL_XMSS_PRIV, priv, len, out, out_len);
+}
+
+static int persist_stateful_private(const char *path, sf_kind_t kind,
+                                    const uint8_t *priv, size_t len,
+                                    int encrypted, const char *pass) {
+    char *pem = NULL;
+    size_t plen = 0;
+    int rc;
+    if (serialize_stateful_private_pem(kind, priv, len, encrypted, pass,
+                                       &pem, &plen) != 0)
+        return -1;
+    rc = write_file_atomic_mode(path, pem, plen, 0600);
+    crypto_wipe(pem, plen);
+    free(pem);
+    return rc;
+}
+
+static int load_stateful_private_for_sign(const char *path, sf_kind_t kind,
+                                          uint8_t *priv, size_t *priv_len,
+                                          int *encrypted, char pass[256]) {
+    if (kind == SF_LMS)
+        return stateful_load_private_file(path, LABEL_LMS_PRIV,
+                                          LABEL_LMS_PRIV_ENC,
+                                          priv, CRA_LMS_PRIV_BYTES,
+                                          CRA_LMS_PRIV_BYTES, priv_len,
+                                          cra_lms_private_valid,
+                                          encrypted, pass, 256);
+    return stateful_load_private_file(path, LABEL_XMSS_PRIV,
+                                      LABEL_XMSS_PRIV_ENC,
+                                      priv, CRA_XMSS_PRIV_BYTES,
+                                      CRA_XMSS_PRIV_BYTES, priv_len,
+                                      cra_xmss_private_valid,
+                                      encrypted, pass, 256);
+}
+
+/* Load + sign + atomically persist updated private state while holding an
+ * exclusive flock on <keypath>.lock. Any failure discards the signature and
+ * never leaves a partial key file. */
+static int sign_stateful_file(const char *keypath, sf_kind_t kind,
+                              const uint8_t *msg, size_t msg_len,
+                              uint8_t *sig, size_t sig_cap, size_t *sig_len,
+                              uint8_t *pub_out, size_t *pub_len_out) {
+    key_lock_t lk;
+    uint8_t priv[CRA_LMS_PRIV_BYTES];
+    uint8_t pub[CRA_XMSS_PUB_BYTES];
+    char pass[256];
+    size_t priv_len = 0, publen = 0;
+    size_t expected_sig = kind == SF_LMS ? CRA_LMS_SIG_BYTES : CRA_XMSS_SIG_BYTES;
+    int encrypted = 0, rc = -1;
+
+    if (sig_len) *sig_len = 0;
+    if (!keypath || !*keypath || !sig || sig_cap < expected_sig ||
+        !pub_out || !pub_len_out)
+        return -1;
+    memset(priv, 0, sizeof priv);
+    memset(pub, 0, sizeof pub);
+    pass[0] = '\0';
+    if (key_lock_acquire(keypath, &lk) != 0) return -1;
+    if (load_stateful_private_for_sign(keypath, kind, priv, &priv_len,
+                                       &encrypted, pass) != 0)
+        goto out;
+    if (kind == SF_LMS) {
+        if (cra_lms_private_public(priv, priv_len, pub, sizeof pub,
+                                   &publen) != 0)
+            goto out;
+        if (cra_lms_sign(priv, priv_len, msg, msg_len,
+                         sig, sig_cap, sig_len) != 0)
+            goto out;
+    } else {
+        if (cra_xmss_private_public(priv, priv_len, pub, sizeof pub,
+                                    &publen) != 0)
+            goto out;
+        if (cra_xmss_sign(priv, priv_len, msg, msg_len,
+                          sig, sig_cap, sig_len) != 0)
+            goto out;
+    }
+    if (persist_stateful_private(keypath, kind, priv, priv_len,
+                                 encrypted, pass) != 0) {
+        crypto_wipe(sig, expected_sig);
+        if (sig_len) *sig_len = 0;
+        goto out;
+    }
+    memcpy(pub_out, pub, publen);
+    *pub_len_out = publen;
+    rc = 0;
+
+out:
+    crypto_wipe(priv, sizeof priv);
+    crypto_wipe(pub, sizeof pub);
+    crypto_wipe(pass, sizeof pass);
+    key_lock_release(&lk);
+    return rc;
 }
 
 /* ---- revocation lists ---- */
@@ -831,48 +1238,90 @@ static int sig_seen(char seen[][65], int nseen, const uint8_t *sig, size_t sigle
     return 0;
 }
 
-int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
-                            const char *pqpubpath,
-                            const unsigned char *data, size_t len,
-                            int min_sigs,
-                            char *keyid_out, size_t keyid_sz,
-                            int *valid_count_out) {
+int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
+                             const char *pqpubpath,
+                             const char *lmspubpath,
+                             const char *xmsspubpath,
+                             const unsigned char *data, size_t len,
+                             int min_sigs,
+                             char *keyid_out, size_t keyid_sz,
+                             int *valid_count_out,
+                             int *valid_ed25519_out,
+                             int *valid_pq_out,
+                             int *valid_lms_out,
+                             int *valid_xmss_out) {
     uint8_t keys[64][32];
     uint8_t pqpk[CRA_MLDSA_PK_BYTES];
-    char pqkid[17] = "";
+    uint8_t lmspk[CRA_LMS_PUB_BYTES];
+    uint8_t xmsspk[CRA_XMSS_PUB_BYTES];
+    size_t lmspk_len = 0, xmsspk_len = 0;
+    char pqkid[17] = "", lmskid[17] = "", xmsskid[17] = "";
     char revdir[1024] = ".";
+    int revdir_set = 0;
     revlist_t rl;
-    char *text = NULL, *dec = NULL;
+    char *text = NULL;
+    unsigned char *dec = NULL;
     unsigned char *pae = NULL;
     size_t textlen = 0;
-    int nkeys = 0, pq_loaded = 0, min_req = min_sigs < 1 ? 1 : min_sigs;
+    int nkeys = 0, pq_loaded = 0, lms_loaded = 0, xmss_loaded = 0;
+    int min_req = min_sigs < 1 ? 1 : min_sigs;
     int valid_count = 0, revoked_match = 0, rc = -1;
+    int cnt_ed = 0, cnt_pq = 0, cnt_lms = 0, cnt_xmss = 0;
     char first_kid[17] = "";
     const char *t;
 
+    if (!sigpath || !*sigpath) goto cleanup;
     if (pubpath && *pubpath) {
         struct stat pst;
-        if (stat(pubpath, &pst) != 0) return -1;
+        if (stat(pubpath, &pst) != 0) goto cleanup;
         nkeys = load_pubkeys(pubpath, keys, 64);
         if (nkeys < 0) nkeys = 0;
         if (S_ISDIR(pst.st_mode)) {
             if (snprintf(revdir, sizeof revdir, "%s", pubpath) >= (int)sizeof revdir)
-                return -1;
+                goto cleanup;
         } else {
             dir_of_path(pubpath, revdir, sizeof revdir);
         }
+        revdir_set = 1;
     }
     if (pqpubpath && *pqpubpath) {
-        if (cra_mldsa_load_public(pqpubpath, pqpk) != 0) return -1;
+        if (cra_mldsa_load_public(pqpubpath, pqpk) != 0) goto cleanup;
         pq_loaded = 1;
         cra_keyid_bytes(pqpk, CRA_MLDSA_PK_BYTES, pqkid);
-        if (nkeys == 0) dir_of_path(pqpubpath, revdir, sizeof revdir);
+        if (!revdir_set) {
+            dir_of_path(pqpubpath, revdir, sizeof revdir);
+            revdir_set = 1;
+        }
     }
-    if (nkeys == 0 && !pq_loaded) return -1;
-    if (revlist_load(revdir, &rl) != 0) return -1;
+    if (lmspubpath && *lmspubpath) {
+        if (cra_lms_load_public(lmspubpath, lmspk, sizeof lmspk,
+                                &lmspk_len) != 0 ||
+            lmspk_len != CRA_LMS_PUB_BYTES)
+            goto cleanup;
+        lms_loaded = 1;
+        cra_keyid_bytes(lmspk, lmspk_len, lmskid);
+        if (!revdir_set) {
+            dir_of_path(lmspubpath, revdir, sizeof revdir);
+            revdir_set = 1;
+        }
+    }
+    if (xmsspubpath && *xmsspubpath) {
+        if (cra_xmss_load_public(xmsspubpath, xmsspk, sizeof xmsspk,
+                                 &xmsspk_len) != 0 ||
+            xmsspk_len != CRA_XMSS_PUB_BYTES)
+            goto cleanup;
+        xmss_loaded = 1;
+        cra_keyid_bytes(xmsspk, xmsspk_len, xmsskid);
+        if (!revdir_set) {
+            dir_of_path(xmsspubpath, revdir, sizeof revdir);
+            revdir_set = 1;
+        }
+    }
+    if (nkeys == 0 && !pq_loaded && !lms_loaded && !xmss_loaded) goto cleanup;
+    if (revlist_load(revdir, &rl) != 0) goto cleanup;
 
     text = cra_read_file(sigpath, 300u * 1024u * 1024u, &textlen);
-    if (!text) return -1;
+    if (!text) goto cleanup;
     t = text;
     while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r') t++;
 
@@ -888,31 +1337,44 @@ int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
         if (!cra_json_get_string(t, "payloadType", ptype, sizeof ptype) || !ptype[0])
             goto cleanup;
         if (json_raw_string(t, "payload", &p64, &p64len) != 0) goto cleanup;
+        if (p64len > 300u * 1024u * 1024u) goto cleanup;
         dec_cap = (p64len / 4 + 1) * 3;
         dec = malloc(dec_cap ? dec_cap : 1);
         if (!dec) goto cleanup;
-        dn = cra_b64_decode(p64, p64len, (unsigned char *)dec, dec_cap);
-        if (dn < 0 || (size_t)dn != len || (len && memcmp(dec, data, len) != 0))
+        dn = cra_b64_decode(p64, p64len, dec, dec_cap);
+        if (dn < 0 || (size_t)dn != len ||
+            (len && (!data || memcmp(dec, data, len) != 0)))
             goto cleanup;
         pae = cra_dsse_pae(ptype, data, len, &pae_len);
         if (!pae) goto cleanup;
 
         for (;;) {
             const char *sigkey = strstr(cursor, "\"sig\"");
+            const char *entry_start, *entry_end;
             const char *alg = NULL, *s64 = NULL;
             size_t alen = 0, s64len = 0, bcap;
-            int algcode = 1, sn, matched = 0;
+            int algcode = 1, sn = -1, matched = 0, matched_alg = 0;
             unsigned char *sigbuf;
 
             if (!sigkey) break;
-            if (json_raw_string_between(cursor, sigkey, "alg", &alg, &alen) == 0) {
+            entry_start = sigkey;
+            while (entry_start > cursor && entry_start[-1] != '{')
+                entry_start--;
+            if (entry_start > cursor) entry_start--;
+            entry_end = strchr(sigkey, '}');
+            if (!entry_end) entry_end = t + strlen(t);
+            if (json_raw_string_between(entry_start, entry_end, "alg",
+                                        &alg, &alen) == 0) {
                 if (alen == 7 && memcmp(alg, "ed25519", 7) == 0) algcode = 1;
                 else if (alen == 9 && memcmp(alg, "ml-dsa-65", 9) == 0) algcode = 2;
+                else if (alen == 7 && memcmp(alg, "hss-lms", 7) == 0) algcode = 3;
+                else if (alen == 4 && memcmp(alg, "xmss", 4) == 0) algcode = 4;
                 else algcode = 0;
             }
             if (json_raw_string(sigkey, "sig", &s64, &s64len) != 0) break;
             cursor = s64 + s64len;
             if (algcode == 0) continue;
+            if (s64len > 300u * 1024u * 1024u) continue;
             bcap = (s64len / 4 + 2) * 3;
             sigbuf = malloc(bcap ? bcap : 1);
             if (!sigbuf) continue;
@@ -920,40 +1382,77 @@ int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
             if (sn >= 0 && algcode == 1 && sn == 64) {
                 for (int k = 0; k < nkeys; k++) {
                     char kid[17];
-                    if (cra_ed25519_verify((const uint8_t *)pae, pae_len, keys[k], sigbuf) != 0)
+                    if (cra_ed25519_verify((const uint8_t *)pae, pae_len,
+                                           keys[k], sigbuf) != 0)
                         continue;
                     cra_keyid_hex(keys[k], kid);
                     if (revlist_has(&rl, kid)) { revoked_match = 1; continue; }
                     matched = 1;
+                    matched_alg = 1;
                     if (!first_kid[0]) memcpy(first_kid, kid, 17);
                     break;
                 }
-            } else if (sn >= 0 && algcode == 2 && pq_loaded && sn == CRA_MLDSA_SIG_BYTES) {
-                if (cra_mldsa_verify(sigbuf, (size_t)sn, (const uint8_t *)pae, pae_len, pqpk) == 0) {
+            } else if (sn >= 0 && algcode == 2 && pq_loaded &&
+                       sn == CRA_MLDSA_SIG_BYTES) {
+                if (cra_mldsa_verify(sigbuf, (size_t)sn, pae, pae_len,
+                                     pqpk) == 0) {
                     if (revlist_has(&rl, pqkid)) {
                         revoked_match = 1;
                     } else {
                         matched = 1;
+                        matched_alg = 2;
                         if (!first_kid[0]) memcpy(first_kid, pqkid, 17);
                     }
                 }
+            } else if (sn >= 0 && algcode == 3 && lms_loaded &&
+                       sn == (int)CRA_LMS_SIG_BYTES) {
+                if (cra_lms_verify(lmspk, lmspk_len, pae, pae_len,
+                                   sigbuf, (size_t)sn) == 0) {
+                    if (revlist_has(&rl, lmskid)) {
+                        revoked_match = 1;
+                    } else {
+                        matched = 1;
+                        matched_alg = 3;
+                        if (!first_kid[0]) memcpy(first_kid, lmskid, 17);
+                    }
+                }
+            } else if (sn >= 0 && algcode == 4 && xmss_loaded &&
+                       sn == (int)CRA_XMSS_SIG_BYTES) {
+                if (cra_xmss_verify(xmsspk, xmsspk_len, pae, pae_len,
+                                    sigbuf, (size_t)sn) == 0) {
+                    if (revlist_has(&rl, xmsskid)) {
+                        revoked_match = 1;
+                    } else {
+                        matched = 1;
+                        matched_alg = 4;
+                        if (!first_kid[0]) memcpy(first_kid, xmsskid, 17);
+                    }
+                }
             }
-            if (matched && sn > 0 && nseen < 64 && !sig_seen(seen, nseen, sigbuf, (size_t)sn)) {
+            if (matched && sn > 0 && nseen < 64 &&
+                !sig_seen(seen, nseen, sigbuf, (size_t)sn)) {
                 cra_sha256_hex(sigbuf, (size_t)sn, seen[nseen]);
                 nseen++;
                 valid_count++;
+                if (matched_alg == 1) cnt_ed++;
+                else if (matched_alg == 2) cnt_pq++;
+                else if (matched_alg == 3) cnt_lms++;
+                else if (matched_alg == 4) cnt_xmss++;
             }
             free(sigbuf);
         }
     } else {
         uint8_t sig[64];
+        const unsigned char *vdata = data ? data : (const unsigned char *)"";
         if (cra_sig_load(sigpath, sig) == 0) {
             for (int k = 0; k < nkeys; k++) {
                 char kid[17];
-                if (cra_ed25519_verify(data, len, keys[k], sig) != 0) continue;
+                if (cra_ed25519_verify(vdata, len, keys[k], sig) != 0)
+                    continue;
                 cra_keyid_hex(keys[k], kid);
                 if (revlist_has(&rl, kid)) { revoked_match = 1; continue; }
                 valid_count = 1;
+                cnt_ed = 1;
                 memcpy(first_kid, kid, 17);
                 break;
             }
@@ -971,11 +1470,26 @@ int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
 
 cleanup:
     if (valid_count_out) *valid_count_out = valid_count;
+    if (valid_ed25519_out) *valid_ed25519_out = cnt_ed;
+    if (valid_pq_out) *valid_pq_out = cnt_pq;
+    if (valid_lms_out) *valid_lms_out = cnt_lms;
+    if (valid_xmss_out) *valid_xmss_out = cnt_xmss;
     free(pae);
     free(dec);
     free(text);
     crypto_wipe(keys, sizeof keys);
     return rc;
+}
+
+int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
+                            const char *pqpubpath,
+                            const unsigned char *data, size_t len,
+                            int min_sigs,
+                            char *keyid_out, size_t keyid_sz,
+                            int *valid_count_out) {
+    return cra_sig_verify_bytes_ex2(sigpath, pubpath, pqpubpath, NULL, NULL,
+                                    data, len, min_sigs, keyid_out, keyid_sz,
+                                    valid_count_out, NULL, NULL, NULL, NULL);
 }
 
 int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
@@ -985,55 +1499,155 @@ int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
                                    keyid_out, keyid_sz, NULL);
 }
 
-int cra_sign_file_ex(const char *filepath, const char *payload_type,
-                     const char *const *keypaths, int nkeys,
-                     const char *pqkeypath,
-                     char *keyid_out, size_t keyid_sz) {
+int cra_sign_file_ext(const char *filepath, const char *payload_type,
+                      const char *const *keypaths, int nkeys,
+                      const char *pqkeypath,
+                      const char *lmskeypath,
+                      const char *xmsskeypath,
+                      char *keyid_out, size_t keyid_sz) {
     size_t len = 0;
-    char *bytes;
+    char *bytes = NULL;
+    unsigned char *pae = NULL;
+    size_t pae_len = 0;
     uint8_t pks[8][32], sks[8][64];
+    uint8_t edsigs[8][64];
+    char edkids[8][17];
     uint8_t pqsk[CRA_MLDSA_SK_BYTES], pqpk[CRA_MLDSA_PK_BYTES];
+    uint8_t pqsig[CRA_MLDSA_SIG_BYTES];
+    char pqkid[17] = "";
+    uint8_t lmssig[CRA_LMS_SIG_BYTES], lmspk[CRA_LMS_PUB_BYTES];
+    size_t lmspk_len = 0, lmssig_len = 0;
+    char lmskid[17] = "";
+    uint8_t xmsssig[CRA_XMSS_SIG_BYTES], xmsspk[CRA_XMSS_PUB_BYTES];
+    size_t xmsspk_len = 0, xmsssig_len = 0;
+    char xmsskid[17] = "";
+    dsse_entry_t entries[11];
+    int nentries = 0;
     char sigpath[1024], dssepath[1024];
-    int pq_loaded = 0, ok = 1;
+    int have_pq = pqkeypath && *pqkeypath;
+    int have_lms = lmskeypath && *lmskeypath;
+    int have_xmss = xmsskeypath && *xmsskeypath;
+    int pq_loaded = 0, lms_signed = 0, xmss_signed = 0;
+    int ok = 1;
 
-    if (!filepath || !payload_type || nkeys < 1 || nkeys > 8) return -1;
+    if (!filepath || !*filepath || !payload_type ||
+        nkeys < 0 || nkeys > 8 || (nkeys > 0 && !keypaths))
+        return -1;
+    if (nkeys == 0 && !have_pq && !have_lms && !have_xmss) return -1;
+    for (int i = 0; i < nkeys; i++) {
+        if (!keypaths[i] || !*keypaths[i]) return -1;
+    }
+    if (snprintf(sigpath, sizeof sigpath, "%s.sig", filepath) >= (int)sizeof sigpath ||
+        snprintf(dssepath, sizeof dssepath, "%s.dsse.json", filepath) >= (int)sizeof dssepath)
+        return -1;
     bytes = cra_read_file(filepath, 256u * 1024u * 1024u, &len);
     if (!bytes) return -1;
+    pae = cra_dsse_pae(payload_type, (const unsigned char *)bytes, len, &pae_len);
+    if (!pae) { free(bytes); return -1; }
 
     for (int i = 0; i < nkeys && ok; i++) {
         uint8_t seed[32];
         if (cra_key_load_private(keypaths[i], seed) != 0) { ok = 0; break; }
         cra_ed25519_keypair(seed, pks[i], sks[i]);
         crypto_wipe(seed, sizeof seed);
+        cra_keyid_hex(pks[i], edkids[i]);
     }
-    if (ok && pqkeypath && *pqkeypath) {
-        if (cra_mldsa_load_private(pqkeypath, pqsk, pqpk) != 0) ok = 0;
-        else pq_loaded = 1;
-    }
-    if (ok &&
-        (snprintf(sigpath, sizeof sigpath, "%s.sig", filepath) >= (int)sizeof sigpath ||
-         snprintf(dssepath, sizeof dssepath, "%s.dsse.json", filepath) >= (int)sizeof dssepath))
-        ok = 0;
-    if (ok) {
-        uint8_t sig[64];
-        cra_ed25519_sign((const uint8_t *)bytes, len, sks[0], sig);
-        if (cra_sig_save(sigpath, sig) != 0) ok = 0;
-    }
-    if (ok) {
-        if (dsse_write_ex(dssepath, payload_type, (const uint8_t *)bytes, len,
-                          (const uint8_t (*)[32])pks, (const uint8_t (*)[64])sks, nkeys,
-                          pq_loaded ? pqpk : NULL, pq_loaded ? pqsk : NULL) != 0)
+    if (ok && have_pq) {
+        if (cra_mldsa_load_private(pqkeypath, pqsk, pqpk) != 0) {
             ok = 0;
+        } else {
+            pq_loaded = 1;
+            cra_keyid_bytes(pqpk, CRA_MLDSA_PK_BYTES, pqkid);
+        }
     }
-    if (ok && keyid_out && keyid_sz >= 17) {
-        char kid[17];
-        cra_keyid_hex(pks[0], kid);
-        memcpy(keyid_out, kid, 17);
+    for (int i = 0; i < nkeys && ok; i++)
+        cra_ed25519_sign(pae, pae_len, sks[i], edsigs[i]);
+    if (ok && pq_loaded) {
+        if (cra_mldsa_sign(pae, pae_len, pqsk, pqsig) != 0) ok = 0;
     }
+    if (ok && have_lms) {
+        if (sign_stateful_file(lmskeypath, SF_LMS, pae, pae_len,
+                               lmssig, sizeof lmssig, &lmssig_len,
+                               lmspk, &lmspk_len) != 0) {
+            ok = 0;
+        } else {
+            lms_signed = 1;
+            cra_keyid_bytes(lmspk, lmspk_len, lmskid);
+        }
+    }
+    if (ok && have_xmss) {
+        if (sign_stateful_file(xmsskeypath, SF_XMSS, pae, pae_len,
+                               xmsssig, sizeof xmsssig, &xmsssig_len,
+                               xmsspk, &xmsspk_len) != 0) {
+            ok = 0;
+        } else {
+            xmss_signed = 1;
+            cra_keyid_bytes(xmsspk, xmsspk_len, xmsskid);
+        }
+    }
+
+    if (ok) {
+        for (int i = 0; i < nkeys; i++) {
+            dsse_entry_t *e = &entries[nentries++];
+            memcpy(e->keyid, edkids[i], 17);
+            e->alg = "ed25519";
+            e->sig = edsigs[i];
+            e->siglen = 64;
+        }
+        if (pq_loaded) {
+            dsse_entry_t *e = &entries[nentries++];
+            memcpy(e->keyid, pqkid, 17);
+            e->alg = "ml-dsa-65";
+            e->sig = pqsig;
+            e->siglen = CRA_MLDSA_SIG_BYTES;
+        }
+        if (lms_signed) {
+            dsse_entry_t *e = &entries[nentries++];
+            memcpy(e->keyid, lmskid, 17);
+            e->alg = "hss-lms";
+            e->sig = lmssig;
+            e->siglen = lmssig_len;
+        }
+        if (xmss_signed) {
+            dsse_entry_t *e = &entries[nentries++];
+            memcpy(e->keyid, xmsskid, 17);
+            e->alg = "xmss";
+            e->sig = xmsssig;
+            e->siglen = xmsssig_len;
+        }
+        if (nkeys > 0) {
+            uint8_t dsig[64];
+            cra_ed25519_sign((const uint8_t *)bytes, len, sks[0], dsig);
+            if (cra_sig_save(sigpath, dsig) != 0) ok = 0;
+        }
+        if (ok && dsse_write_entries(dssepath, payload_type,
+                                     (const unsigned char *)bytes, len,
+                                     entries, nentries) != 0)
+            ok = 0;
+        if (ok && keyid_out && keyid_sz >= 17) {
+            const char *kid = nkeys > 0 ? edkids[0] :
+                              pq_loaded ? pqkid :
+                              lms_signed ? lmskid : xmsskid;
+            memcpy(keyid_out, kid, 17);
+        }
+    }
+
+    crypto_wipe(pae, pae_len);
+    free(pae);
     crypto_wipe(sks, sizeof sks);
     crypto_wipe(pqsk, sizeof pqsk);
+    crypto_wipe(lmssig, sizeof lmssig);
+    crypto_wipe(xmsssig, sizeof xmsssig);
     free(bytes);
     return ok ? 0 : -1;
+}
+
+int cra_sign_file_ex(const char *filepath, const char *payload_type,
+                     const char *const *keypaths, int nkeys,
+                     const char *pqkeypath,
+                     char *keyid_out, size_t keyid_sz) {
+    return cra_sign_file_ext(filepath, payload_type, keypaths, nkeys,
+                             pqkeypath, NULL, NULL, keyid_out, keyid_sz);
 }
 
 int cra_sign_file(const char *filepath, const char *payload_type,

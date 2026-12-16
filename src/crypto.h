@@ -30,6 +30,9 @@ typedef struct {
     size_t block_len;
 } cra_sha512_t;
 
+/* Random bytes from /dev/urandom. Returns 0 on success, -1 on error. */
+int cra_random_bytes(void *buf, size_t n);
+
 void cra_sha256_init(cra_sha256_t *ctx);
 void cra_sha256_update(cra_sha256_t *ctx, const void *data, size_t len);
 void cra_sha256_final(cra_sha256_t *ctx, unsigned char out[32]);

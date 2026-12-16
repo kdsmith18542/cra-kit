@@ -6,10 +6,15 @@
  * Integrity hashes only: signing (Ed25519 v1.0, ML-DSA-65 dual-sig
  * v1.1) stays behind docs/05-PQC-ASSESSMENT.md agility contract.
  */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include "crypto.h"
+#include "keys.h"
 
 #define CRA_HASH_FILE_CAP (1024ull * 1024ull * 1024ull)
 static const char HEX[] = "0123456789abcdef";
@@ -131,6 +136,25 @@ void cra_sha512_final(cra_sha512_t *c, unsigned char out[64]) {
 }
 void cra_sha512_hex(const void *d, size_t n, char out[129]) {
     cra_sha512_t c; unsigned char dig[64]; cra_sha512_init(&c); cra_sha512_update(&c,d,n); cra_sha512_final(&c,dig); to_hex(dig,64,out);
+}
+
+int cra_random_bytes(void *buf, size_t n) {
+    unsigned char *p = buf;
+    size_t got = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    while (got < n) {
+        ssize_t r = read(fd, p + got, n - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) { close(fd); return -1; }
+        got += (size_t)r;
+    }
+    close(fd);
+    return 0;
 }
 
 int cra_hash_file(const char *path, char sha256_hex[65], char sha512_hex[129]) {

@@ -100,6 +100,7 @@ int cmd_sbom(int argc, char **argv) {
     const char *map = NULL, *binary = NULL, *cdx = "sbom.cdx.json";
     const char *ccdb = NULL, *buildlog = NULL, *spdx = NULL, *pqkey = NULL;
     const char *pkg_db = NULL, *rpm_manifest = NULL;
+    const char *lmskey = NULL, *xmsskey = NULL;
     const char *keys[8], *yocto[8];
     int nkeys = 0, nyocto = 0;
     for (int i = 0; i < argc; i++) {
@@ -138,10 +139,13 @@ int cmd_sbom(int argc, char **argv) {
         else if (strcmp(a, "--pkg-db") == 0) dst = &pkg_db;
         else if (strcmp(a, "--rpm-manifest") == 0) dst = &rpm_manifest;
         else if (strcmp(a, "--pq-key") == 0) dst = &pqkey;
+        else if (strcmp(a, "--lms-key") == 0) dst = &lmskey;
+        else if (strcmp(a, "--xmss-key") == 0) dst = &xmsskey;
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
                    "[--build-log FILE] [--pkg-db DIR] [--rpm-manifest FILE] "
                    "[--yocto-spdx FILE]... [--key key.pem]... [--pq-key pq.pem] "
+                   "[--lms-key lms.pem] [--xmss-key xmss.pem] "
                    "[--cdx OUT] [--spdx OUT]\n");
             return 0;
         } else {
@@ -504,32 +508,38 @@ int cmd_sbom(int argc, char **argv) {
         printf("wrote %s (%zu packages, SPDX 2.3)\n", spdx, graph.n + 1);
     }
 
-    /* Ed25519 signatures when one or more --key options are given:
-     * signs the CycloneDX output and, if requested, the SPDX output.
-     * Each file gets <file>.sig (detached, first key) and
-     * <file>.dsse.json (one signature per key). */
-    if (nkeys > 0) {
+    /* Sign CycloneDX output and, if requested, SPDX output when any key
+     * option is given. Each file gets <file>.sig (detached Ed25519, only
+     * when --key given) and <file>.dsse.json (one signature per key). */
+    if (nkeys > 0 || lmskey || xmsskey) {
         char keyid[17] = "";
-        int total = nkeys + (pqkey ? 1 : 0);
-        if (cra_sign_file_ex(cdx, "application/vnd.cyclonedx+json", keys, nkeys,
-                             pqkey, keyid, sizeof keyid) != 0) {
+        int total = nkeys + (pqkey ? 1 : 0) + (lmskey ? 1 : 0) + (xmsskey ? 1 : 0);
+        if (cra_sign_file_ext(cdx, "application/vnd.cyclonedx+json", keys, nkeys,
+                              pqkey, lmskey, xmsskey, keyid, sizeof keyid) != 0) {
             fprintf(stderr, "sbom: signing %s failed\n", cdx);
             return CRA_EXIT_POLICY_FAIL;
         }
-        printf("signed: %s.sig (Ed25519 key %s)\n", cdx, keyid);
-        printf("dsse: %s.dsse.json (%d signature%s%s, Ed25519 key %s)\n",
+        if (nkeys > 0)
+            printf("signed: %s.sig (Ed25519 key %s)\n", cdx, keyid);
+        printf("dsse: %s.dsse.json (%d signature%s%s%s%s, key %s)\n",
                cdx, total, total == 1 ? "" : "s",
-               pqkey ? " incl. ML-DSA-65" : "", keyid);
+               pqkey ? " incl. ML-DSA-65" : "",
+               lmskey ? " incl. HSS-LMS" : "",
+               xmsskey ? " incl. XMSS" : "", keyid);
         if (spdx) {
-            if (cra_sign_file_ex(spdx, "application/spdx+json", keys, nkeys,
-                                 pqkey, keyid, sizeof keyid) != 0) {
+            if (cra_sign_file_ext(spdx, "application/spdx+json", keys, nkeys,
+                                  pqkey, lmskey, xmsskey, keyid,
+                                  sizeof keyid) != 0) {
                 fprintf(stderr, "sbom: signing %s failed\n", spdx);
                 return CRA_EXIT_POLICY_FAIL;
             }
-            printf("signed: %s.sig (Ed25519 key %s)\n", spdx, keyid);
-            printf("dsse: %s.dsse.json (%d signature%s%s, Ed25519 key %s)\n",
+            if (nkeys > 0)
+                printf("signed: %s.sig (Ed25519 key %s)\n", spdx, keyid);
+            printf("dsse: %s.dsse.json (%d signature%s%s%s%s, key %s)\n",
                    spdx, total, total == 1 ? "" : "s",
-                   pqkey ? " incl. ML-DSA-65" : "", keyid);
+                   pqkey ? " incl. ML-DSA-65" : "",
+                   lmskey ? " incl. HSS-LMS" : "",
+                   xmsskey ? " incl. XMSS" : "", keyid);
         }
     }
     return 0;

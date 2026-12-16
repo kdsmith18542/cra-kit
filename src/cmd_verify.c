@@ -2,9 +2,9 @@
 /*
  * cra-kit verify — offline signature verification.
  * Supports detached Ed25519 signatures and DSSE envelopes containing
- * Ed25519 and/or ML-DSA-65 signatures. Exit 0 on success; any failure
- * (missing/invalid key, sig, bad signature, revoked key, threshold not
- * met, missing args) is fail-closed exit 4.
+ * Ed25519, ML-DSA-65, HSS/LMS and/or XMSS signatures. Exit 0 on success;
+ * any failure (missing/invalid key, sig, bad signature, revoked key,
+ * threshold not met, missing args) is fail-closed exit 4.
  */
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +18,7 @@
 
 int cmd_verify(int argc, char **argv) {
     const char *file = NULL, *pub = NULL, *sigpath = NULL, *pqpub = NULL;
+    const char *lmspub = NULL, *xmsspub = NULL;
     int min_sigs = 1;
     char default_sig[1024];
     for (int i = 0; i < argc; i++) {
@@ -27,6 +28,12 @@ int cmd_verify(int argc, char **argv) {
         } else if (strcmp(argv[i], "--pq-pub") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "verify: --pq-pub requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
             pqpub = argv[++i];
+        } else if (strcmp(argv[i], "--lms-pub") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "verify: --lms-pub requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
+            lmspub = argv[++i];
+        } else if (strcmp(argv[i], "--xmss-pub") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "verify: --xmss-pub requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
+            xmsspub = argv[++i];
         } else if (strcmp(argv[i], "--min-signatures") == 0) {
             char *end = NULL;
             long v;
@@ -41,7 +48,8 @@ int cmd_verify(int argc, char **argv) {
             if (i + 1 >= argc) { fprintf(stderr, "verify: --signature requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
             sigpath = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: cra-kit verify FILE --pub pub.pem|keyring [--pq-pub pqpub.pem]\n"
+            printf("usage: cra-kit verify FILE [--pub pub.pem|keyring] [--pq-pub pqpub.pem]\n"
+                   "                       [--lms-pub lms.pub.pem] [--xmss-pub xmss.pub.pem]\n"
                    "                       [--signature FILE.sig] [--min-signatures N]\n");
             return 0;
         } else if (argv[i][0] == '-') {
@@ -51,8 +59,8 @@ int cmd_verify(int argc, char **argv) {
             file = argv[i];
         }
     }
-    if (!file || (!pub && !pqpub)) {
-        fprintf(stderr, "verify: need FILE and --pub pub.pem (or --pq-pub)\n");
+    if (!file || (!pub && !pqpub && !lmspub && !xmsspub)) {
+        fprintf(stderr, "verify: need FILE and at least one of --pub/--pq-pub/--lms-pub/--xmss-pub\n");
         return CRA_EXIT_VERIFY_FAIL;
     }
     if (!sigpath) {
@@ -71,8 +79,11 @@ int cmd_verify(int argc, char **argv) {
     }
     char keyid[17] = "";
     int valid = 0;
-    int vrc = cra_sig_verify_bytes_ex(sigpath, pub, pqpub, (const uint8_t *)data, len,
-                                      min_sigs, keyid, sizeof keyid, &valid);
+    int ve = 0, vp = 0, vl = 0, vx = 0;
+    int vrc = cra_sig_verify_bytes_ex2(sigpath, pub, pqpub, lmspub, xmsspub,
+                                       (const uint8_t *)data, len,
+                                       min_sigs, keyid, sizeof keyid,
+                                       &valid, &ve, &vp, &vl, &vx);
     if (vrc != 0) {
         if (vrc == -2)
             printf("verify: FAIL — %s is signed only by REVOKED key(s)\n", file);
@@ -91,5 +102,8 @@ int cmd_verify(int argc, char **argv) {
                file, valid, keyid);
     else
         printf("verify: OK — %s signed by key %s\n", file, keyid);
+    if (ve || vp || vl || vx)
+        printf("verify: algorithms: ed25519=%d ml-dsa-65=%d hss-lms=%d xmss=%d\n",
+               ve, vp, vl, vx);
     return CRA_EXIT_PASS;
 }

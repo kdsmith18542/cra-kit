@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "mldsa.h"
+#include "stateful.h"
 
 /* Random bytes from /dev/urandom. Returns 0 on success, -1 on error. */
 int cra_random_bytes(void *buf, size_t n);
@@ -39,6 +40,27 @@ int cra_mldsa_load_private(const char *path, uint8_t sk[CRA_MLDSA_SK_BYTES],
                            uint8_t pk[CRA_MLDSA_PK_BYTES]);
 int cra_mldsa_load_public(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]);
 
+/* Stateful hash-based key files (HSS/LMS and XMSS), CRA-KIT PEM labels
+ * wrapping raw key blobs. Private saves are 0600, public 0644; the
+ * encrypted private variants use the same CKEP1 passphrase scheme.
+ * Loaders validate structure and reject truncated/corrupt blobs. */
+int cra_lms_save_private(const char *path, const uint8_t *priv, size_t priv_len);
+int cra_lms_save_private_enc(const char *path, const uint8_t *priv, size_t priv_len,
+                             const char *passphrase);
+int cra_lms_save_public(const char *path, const uint8_t *pub, size_t pub_len);
+int cra_lms_load_private(const char *path, uint8_t *priv, size_t priv_cap,
+                         size_t *priv_len);
+int cra_lms_load_public(const char *path, uint8_t *pub, size_t pub_cap,
+                        size_t *pub_len);
+int cra_xmss_save_private(const char *path, const uint8_t *priv, size_t priv_len);
+int cra_xmss_save_private_enc(const char *path, const uint8_t *priv, size_t priv_len,
+                              const char *passphrase);
+int cra_xmss_save_public(const char *path, const uint8_t *pub, size_t pub_len);
+int cra_xmss_load_private(const char *path, uint8_t *priv, size_t priv_cap,
+                          size_t *priv_len);
+int cra_xmss_load_public(const char *path, uint8_t *pub, size_t pub_cap,
+                         size_t *pub_len);
+
 /* Detached signature file: 64-byte Ed25519 signature.
  * save writes 128 hex chars + newline. load accepts hex or base64. */
 int cra_sig_save(const char *path, const uint8_t sig[64]);
@@ -63,6 +85,12 @@ int cra_sign_file_ex(const char *filepath, const char *payload_type,
                      const char *const *keypaths, int nkeys,
                      const char *pqkeypath,
                      char *keyid_out, size_t keyid_sz);
+int cra_sign_file_ext(const char *filepath, const char *payload_type,
+                      const char *const *keypaths, int nkeys,
+                      const char *pqkeypath,
+                      const char *lmskeypath,
+                      const char *xmsskeypath,
+                      char *keyid_out, size_t keyid_sz);
 int cra_sign_file(const char *filepath, const char *payload_type,
                   const char *const *keypaths, int nkeys,
                   char *keyid_out, size_t keyid_sz);
@@ -95,6 +123,18 @@ int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
                             int min_sigs,
                             char *keyid_out, size_t keyid_sz,
                             int *valid_count_out);
+int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
+                             const char *pqpubpath,
+                             const char *lmspubpath,
+                             const char *xmsspubpath,
+                             const unsigned char *data, size_t len,
+                             int min_sigs,
+                             char *keyid_out, size_t keyid_sz,
+                             int *valid_count_out,
+                             int *valid_ed25519_out,
+                             int *valid_pq_out,
+                             int *valid_lms_out,
+                             int *valid_xmss_out);
 int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
                          const unsigned char *data, size_t len,
                          char *keyid_out, size_t keyid_sz);

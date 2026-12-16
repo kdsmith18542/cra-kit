@@ -17,6 +17,54 @@ if(CRA_KIT_ENABLE_COVERAGE)
   add_link_options(--coverage)
 endif()
 
+set(HASH_SIGS_SOURCES
+  vendor/hash-sigs/endian.c
+  vendor/hash-sigs/hash.c
+  vendor/hash-sigs/hss.c
+  vendor/hash-sigs/hss_alloc.c
+  vendor/hash-sigs/hss_aux.c
+  vendor/hash-sigs/hss_common.c
+  vendor/hash-sigs/hss_compute.c
+  vendor/hash-sigs/hss_derive.c
+  vendor/hash-sigs/hss_generate.c
+  vendor/hash-sigs/hss_keygen.c
+  vendor/hash-sigs/hss_param.c
+  vendor/hash-sigs/hss_reserve.c
+  vendor/hash-sigs/hss_sign.c
+  vendor/hash-sigs/hss_sign_inc.c
+  vendor/hash-sigs/hss_thread_single.c
+  vendor/hash-sigs/hss_verify.c
+  vendor/hash-sigs/hss_verify_inc.c
+  vendor/hash-sigs/hss_zeroize.c
+  vendor/hash-sigs/lm_common.c
+  vendor/hash-sigs/lm_ots_common.c
+  vendor/hash-sigs/lm_ots_sign.c
+  vendor/hash-sigs/lm_ots_verify.c
+  vendor/hash-sigs/lm_verify.c
+  vendor/hash-sigs/sha256.c
+)
+
+set(XMSS_SOURCES
+  vendor/xmss/params.c
+  vendor/xmss/hash.c
+  vendor/xmss/hash_address.c
+  vendor/xmss/randombytes.c
+  vendor/xmss/wots.c
+  vendor/xmss/xmss.c
+  vendor/xmss/xmss_core.c
+  vendor/xmss/xmss_commons.c
+  vendor/xmss/utils.c
+)
+
+# Vendored code is kept unmodified where possible; suppress warnings that
+# upstream does not build with -Wall -Wextra -Werror.
+set_source_files_properties(${HASH_SIGS_SOURCES} ${XMSS_SOURCES}
+  PROPERTIES COMPILE_OPTIONS "-O2;-Wno-sign-compare;-Wno-unused-parameter;-Wno-unused-variable;-Wno-unused-function;-Wno-unused-but-set-variable")
+# Hash-based cryptography hashes large volumes via crypto.c; keep the
+# vendor/hash-sigs, vendor/xmss and SHA-2 paths optimized in default builds.
+set_source_files_properties(src/crypto.c src/stateful.c
+  PROPERTIES COMPILE_OPTIONS "-O2")
+
 set(SOURCES
   src/main.c
   src/cmd_init.c
@@ -43,6 +91,7 @@ set(SOURCES
   src/ed25519.c
   src/keys.c
   src/mldsa.c
+  src/stateful.c
   src/vuln.c
   src/policy.c
   vendor/monocypher/monocypher.c
@@ -57,11 +106,13 @@ set(SOURCES
   vendor/pqclean/ml-dsa-65/symmetric-shake.c
   vendor/pqclean/common/fips202.c
   vendor/pqclean/common/randombytes.c
+  ${HASH_SIGS_SOURCES}
+  ${XMSS_SOURCES}
 )
 
 add_executable(cra-kit ${SOURCES})
 target_include_directories(cra-kit PRIVATE src include vendor/monocypher
-  vendor/pqclean/ml-dsa-65 vendor/pqclean/common)
+  vendor/pqclean/ml-dsa-65 vendor/pqclean/common vendor/hash-sigs vendor/xmss)
 
 # Reproducible: no build timestamp in binary
 target_compile_definitions(cra-kit PRIVATE CRA_KIT_VERSION="${PROJECT_VERSION}")
@@ -113,6 +164,17 @@ add_executable(test_mldsa
 target_include_directories(test_mldsa PRIVATE src
   vendor/pqclean/ml-dsa-65 vendor/pqclean/common)
 add_test(NAME unit_mldsa COMMAND test_mldsa ${CMAKE_SOURCE_DIR}/tests/data)
+
+# Unit tests: stateful hash-based signatures (LMS/HSS + XMSS KAT)
+add_executable(test_stateful
+  tests/test_stateful.c
+  src/stateful.c
+  src/crypto.c
+  ${HASH_SIGS_SOURCES}
+  ${XMSS_SOURCES}
+)
+target_include_directories(test_stateful PRIVATE src vendor/hash-sigs vendor/xmss)
+add_test(NAME unit_stateful COMMAND test_stateful)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -169,6 +231,9 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m16_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m16.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m17_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m17.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m18_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m18.py
