@@ -1,0 +1,1 @@
+[{"id":"GHSA-a","affected":[{"package":{"name":"mavlink"},"versions":["2.0.0"]}]},{"id":"GHSA-b","aliases":["CVE-2026-1"],"affected":[{"package":{"name":"libc"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"1.0"},{"fixed":"1.2"},{"introduced":"1.5"},{"last_affected":"1.6"}]}]}]}]

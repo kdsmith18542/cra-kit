@@ -8,30 +8,53 @@ permissions:
   id-token: write
   attestations: write
 jobs:
-  static-musl:
+  static:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64-linux-musl
+            cc: musl-gcc
+            runner: ""
+          - name: aarch64-linux-gnu
+            cc: aarch64-linux-gnu-gcc
+            runner: "qemu-aarch64"
+          - name: riscv64-linux-gnu
+            cc: riscv64-linux-gnu-gcc
+            runner: "qemu-riscv64"
     steps:
       - uses: actions/checkout@v4
       - name: deps
-        run: sudo apt-get update && sudo apt-get install -y musl-tools file
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools file gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
       - name: build-static
         run: |
-          CC=musl-gcc cmake -S . -B build-musl -DCMAKE_C_FLAGS="-static" -DCMAKE_EXE_LINKER_FLAGS="-static"
-          cmake --build build-musl -j
-          file build-musl/cra-kit
-          ./build-musl/cra-kit version
+          CC=${{ matrix.cc }} cmake -S . -B build -DCMAKE_C_FLAGS="-static" -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build build -j
+          file build/cra-kit
+          ${{ matrix.runner }} ./build/cra-kit version
       - name: self-sbom
         run: |
-          SOURCE_DATE_EPOCH=1797000000 ./build-musl/cra-kit sbom --ccdb build-musl/compile_commands.json --binary build-musl/cra-kit --cdx sbom.self.cdx.json
-          SOURCE_DATE_EPOCH=1797000000 ./build-musl/cra-kit cbom --project-root src --out cbom.self.json
+          mkdir -p dist
+          NAME=${{ matrix.name }}
+          cp build/cra-kit "dist/cra-kit-${NAME}"
+          SOURCE_DATE_EPOCH=1797000000 ${{ matrix.runner }} ./build/cra-kit sbom --ccdb build/compile_commands.json --binary build/cra-kit --cdx "dist/sbom.self-${NAME}.cdx.json"
+          SOURCE_DATE_EPOCH=1797000000 ${{ matrix.runner }} ./build/cra-kit cbom --project-root src --out "dist/cbom.self-${NAME}.json"
       - name: attest
         uses: actions/attest-build-provenance@v2
-        with: { subject-path: "build-musl/cra-kit,sbom.self.cdx.json,cbom.self.json" }
+        with:
+          subject-path: "dist/*"
       - name: upload
         uses: actions/upload-artifact@v4
         with:
-          name: cra-kit-musl
-          path: |
-            build-musl/cra-kit
-            sbom.self.cdx.json
-            cbom.self.json
+          name: cra-kit-${{ matrix.name }}
+          path: dist/*
+      - name: attach to release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes || true
+          gh release upload "${GITHUB_REF_NAME}" dist/* --clobber

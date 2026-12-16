@@ -1,0 +1,22 @@
+name: fuzz
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: fuzz map parser (60s)
+        run: |
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -Isrc tests/fuzz_map.c src/map_gnu.c -o /tmp/fuzz_map
+          /tmp/fuzz_map -max_total_time=60 -timeout=5 tests/corpus/map
+      - name: fuzz vuln matcher (60s)
+        run: |
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -Isrc tests/fuzz_vuln.c src/vuln.c src/util.c -o /tmp/fuzz_vuln
+          /tmp/fuzz_vuln -max_total_time=60 -timeout=5 tests/corpus/vuln

@@ -1,0 +1,1 @@
+{"id":"GHSA-test-1","aliases":["CVE-2026-4242"],"affected":[{"package":{"ecosystem":"generic","name":"mavlink"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.1.0"}]}]}]}
