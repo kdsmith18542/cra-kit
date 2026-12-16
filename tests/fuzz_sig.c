@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fuzz harness for detached signature / DSSE envelope parsing (keys.c).
-// Build: clang -fsanitize=fuzzer,address,undefined -Isrc -Ivendor/monocypher tests/fuzz_sig.c src/keys.c src/ed25519.c src/crypto.c src/util.c vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c -o fuzz_sig
-// Local smoke: cc -O1 -DFUZZ_STANDALONE -Isrc -Ivendor/monocypher tests/fuzz_sig.c src/keys.c src/ed25519.c src/crypto.c src/util.c vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c -o fuzz_sig
+// Build: see .github/workflows/fuzz.yml for the full source list (includes ML-DSA-65, HSS/LMS and XMSS dependencies).
+// Local smoke: cc -O1 -DFUZZ_STANDALONE -Isrc -Ivendor/monocypher -Ivendor/pqclean/ml-dsa-65 -Ivendor/pqclean/common -Ivendor/hash-sigs -Ivendor/xmss tests/fuzz_sig.c src/keys.c src/ed25519.c src/mldsa.c src/stateful.c src/crypto.c src/util.c plus the vendored crypto sources listed in fuzz.yml -o fuzz_sig
 #define _POSIX_C_SOURCE 200809L
 #include <stddef.h>
 #include <stdint.h>

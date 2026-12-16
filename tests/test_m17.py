@@ -318,6 +318,29 @@ with tempfile.TemporaryDirectory() as td:
                  "--pub", "pub.pem", "--lms-pub", "lmspub.pem",
                  "--xmss-pub", "xmsspub.pem", "--min-signatures", "3"], td, 0)
         assert "3 valid" in r.stdout, (f, r.stdout)
+
+    # check gate accepts DSSE signatures from Ed25519 + HSS-LMS + XMSS
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.dsse.json", "--pub", "pub.pem",
+             "--lms-pub", "lmspub.pem", "--xmss-pub", "xmsspub.pem",
+             "--min-signatures", "3"], td, 0)
+    assert "3 valid" in r.stdout and "hss-lms=1" in r.stdout and "xmss=1" in r.stdout, r.stdout
+    run(["check", "--sbom", "sbom.cdx.json",
+         "--signature", "sbom.cdx.json.dsse.json", "--pub", "pub.pem",
+         "--lms-pub", "lmspub.pem", "--xmss-pub", "xmsspub.pem",
+         "--min-signatures", "4"], td, 4)
+    # policy min_signatures combines with stateful algorithms
+    (td / ".crakit").mkdir(exist_ok=True)
+    (td / ".crakit" / "policy.toml").write_text("min_signatures = 4\n")
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.dsse.json", "--pub", "pub.pem",
+             "--lms-pub", "lmspub.pem", "--xmss-pub", "xmsspub.pem"], td, 4)
+    (td / ".crakit" / "policy.toml").write_text("min_signatures = 3\n")
+    r = run(["check", "--sbom", "sbom.cdx.json",
+             "--signature", "sbom.cdx.json.dsse.json", "--pub", "pub.pem",
+             "--lms-pub", "lmspub.pem", "--xmss-pub", "xmsspub.pem"], td, 0)
+    assert "policy .crakit/policy.toml passed" in r.stdout, r.stdout
+    shutil.rmtree(td / ".crakit")
     # encrypted keys sign those SBOMs? no - public/private sanity done above
 
     # malformed/truncated private and public copies fail closed

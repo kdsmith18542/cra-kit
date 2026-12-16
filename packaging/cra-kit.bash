@@ -47,18 +47,18 @@ _cra_kit() {
         init)
             opts="--force -h --help" ;;
         keygen)
-            opts="--out --pub --pq-out --pq-pub --passphrase-file --force -h --help" ;;
+            opts="--out --pub --pq-out --pq-pub --lms-out --lms-pub --xmss-out --xmss-pub --passphrase-file --force -h --help" ;;
         sbom)
-            opts="--map --binary --ccdb --build-log --key --pq-key --cdx --spdx -h --help" ;;
+            opts="--map --binary --ccdb --build-log --pkg-db --rpm-manifest --yocto-spdx --key --pq-key --lms-key --xmss-key --cdx --spdx -h --help" ;;
         sign)
-            opts="--key --pq-key --type -h --help" ;;
+            opts="--key --pq-key --lms-key --xmss-key --type -h --help" ;;
         verify)
-            opts="--pub --pq-pub --signature --min-signatures -h --help" ;;
+            opts="--pub --pq-pub --lms-pub --xmss-pub --signature --min-signatures -h --help" ;;
         vex)
             subcmds="add list export"
             opts="--store --cve --verdict --justification --component --product --out -h --help" ;;
         check)
-            opts="--sbom --binary --vex --vuln --kev --signature --pub --pq-pub --min-signatures --sarif --strict -h --help" ;;
+            opts="--sbom --binary --vex --vuln --kev --signature --pub --pq-pub --lms-pub --xmss-pub --min-signatures --policy --sarif --strict -h --help" ;;
         cbom)
             opts="--project-root --out -h --help" ;;
         docs)
@@ -102,7 +102,7 @@ _cra_kit() {
         --verdict)
             _cra_kit_fill "affected not_affected fixed under_investigation"
             return 0 ;;
-        --out|--pub|--pq-out|--pq-pub|--passphrase-file|--key|--pq-key|--cdx|--spdx|--map|--binary|--ccdb|--build-log|--vex|--vuln|--kev|--signature|--sarif|--project-root|--store|--type)
+        --out|--pub|--pq-out|--pq-pub|--lms-out|--lms-pub|--xmss-out|--xmss-pub|--passphrase-file|--key|--pq-key|--lms-key|--xmss-key|--cdx|--spdx|--map|--binary|--ccdb|--build-log|--pkg-db|--rpm-manifest|--yocto-spdx|--vex|--vuln|--kev|--signature|--policy|--sarif|--project-root|--store|--type)
             if declare -F _filedir >/dev/null 2>&1; then
                 _filedir
             fi

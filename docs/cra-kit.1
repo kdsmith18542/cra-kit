@@ -1,4 +1,4 @@
-.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.0.0" "User Commands"
+.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.1.0" "User Commands"
 .SH NAME
 cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
 .SH SYNOPSIS
@@ -30,39 +30,62 @@ docs/technical-file/README.md. Refuses to overwrite an existing
 config or README without
 .BR \-\-force .
 .TP
-.B keygen [\-\-out key.pem] [\-\-pub pub.pem] [\-\-pq-out pq.pem] [\-\-pq-pub pqpub.pem] [\-\-passphrase-file FILE] [\-\-force]
+.B keygen [\-\-out key.pem] [\-\-pub pub.pem] [\-\-pq-out pq.pem \-\-pq-pub pqpub.pem] [\-\-lms-out lms.pem \-\-lms-pub lms.pub.pem] [\-\-xmss-out xmss.pem \-\-xmss-pub xmss.pub.pem] [\-\-passphrase-file FILE] [\-\-force]
 Generate an Ed25519 key pair (PKCS#8 private PEM with mode 0600, SPKI
 public PEM). With both
 .B \-\-pq-out
 and
 .BR \-\-pq-pub ,
 also generate an ML-DSA-65 key pair (FIPS 204) using CRA-KIT PEM labels.
-With
+With both
+.B \-\-lms-out
+and
+.BR \-\-lms-pub ,
+generate a stateful HSS/LMS key pair (HSS levels=2, LMS_SHA256_M32_H5,
+LMOTS_SHA256_N32_W8; 60-byte public key, 2644-byte signature, 1024
+signatures). With both
+.B \-\-xmss-out
+and
+.BR \-\-xmss-pub ,
+generate an XMSS key pair (XMSS-SHA2_10_256; 68-byte public key,
+136-byte private key, 2500-byte signature, 1023 usable signatures).
+Stateful private keys must never be cloned or restored from stale
+backups; each signature advances and persists state. With
 .BR \-\-passphrase-file ,
-private keys are encrypted with Argon2id (16 MiB, 3 passes) and
+all private key types are encrypted with Argon2id (16 MiB, 3 passes) and
 XChaCha20-Poly1305 using the first line of the file. Prints the key
 identifier (first 8 bytes of SHA-256 of the public key as 16 hex
-characters). Refuses to overwrite existing key files without
+characters) per algorithm. Refuses to overwrite existing key files without
 .BR \-\-force .
 Unencrypted private keys produce a warning.
 .TP
-.B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-cdx OUT] [\-\-spdx OUT]
+.B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-pkg-db DIR] [\-\-rpm-manifest FILE] [\-\-yocto-spdx FILE]... [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-lms-key lms.pem] [\-\-xmss-key xmss.pem] [\-\-cdx OUT] [\-\-spdx OUT]
 Build a build-truth SBOM. At least one of
 .BR \-\-map ,
 .BR \-\-ccdb ,
 .B \-\-build-log
 or
 .B \-\-binary
-is required. GNU ld/LLD linker maps are parsed natively; other map
-formats (ARM armlink/Keil, IAR) use a generic object/archive token scan.
-When map or build-log data is present,
+is required. GNU ld/LLD linker maps are parsed natively; ARM
+armlink/Keil and IAR ILINK maps use dedicated parsers; other map formats
+fall back to a generic object/archive token scan. When map or build-log
+data is present,
 .B \-\-ccdb
 entries are pruned to linked translation units.
 .B \-\-binary
-is hashed with SHA-256 and SHA-512; an ELF Build-ID is recorded as a
-property, not as a hash. Components are hashed when their object files
-or archive members are locatable; a purl is emitted only for known
-vendored identities, otherwise supplier and license are NOASSERTION.
+is hashed with SHA-256 and SHA-512; ELF Build-ID, DT_NEEDED,
+RUNPATH/RPATH and .comment producer metadata are recorded as properties,
+not hashes. Components are hashed when their object files or archive
+members are locatable. A purl is emitted for known vendored identities or
+matched package ownership records; otherwise supplier and license are
+NOASSERTION.
+.B \-\-pkg-db
+loads a dpkg/apk sysroot;
+.B \-\-rpm-manifest
+loads an rpm query manifest;
+.B \-\-yocto-spdx
+(repeatable, up to 8) imports Yocto SPDX 2.2/2.3 JSON. Malformed or
+unreadable ownership inputs fail closed.
 .B \-\-cdx
 (default sbom.cdx.json) writes CycloneDX 1.6 JSON;
 .B \-\-spdx
@@ -72,15 +95,21 @@ SOURCE_DATE_EPOCH are unchanged.
 is repeatable (up to 8 Ed25519 keys);
 .B \-\-pq-key
 adds an ML-DSA-65 signature and requires at least one
-.BR \-\-key .
-Each signed output FILE gets FILE.sig (detached Ed25519 signature from
-the first key) and FILE.dsse.json (DSSE envelope with one signature per
-key).
+.BR \-\-key ;
+.B \-\-lms-key
+and
+.B \-\-xmss-key
+add stateful HSS/LMS and XMSS signatures. Each signed output FILE gets
+FILE.sig (detached Ed25519 signature from the first key, when given) and
+FILE.dsse.json (DSSE envelope with one signature per key).
 .TP
-.B sign FILE \-\-key PRIVATE.pem [\-\-key PRIVATE2.pem ...] [\-\-pq-key PQ.pem] [\-\-type MIME]
-Sign any file with up to 8 Ed25519 keys and an optional ML-DSA-65 key.
-Writes FILE.sig (detached signature from the first Ed25519 key) and
-FILE.dsse.json (one signature per key, with an algorithm field).
+.B sign FILE [\-\-key PRIVATE.pem]... [\-\-pq-key PQ.pem] [\-\-lms-key LMS.pem] [\-\-xmss-key XMSS.pem] [\-\-type MIME]
+Sign any file with up to 8 Ed25519 keys and optional ML-DSA-65, HSS/LMS
+and XMSS keys; at least one key is required. Writes FILE.sig (detached
+signature from the first Ed25519 key, when an Ed25519 key is given) and
+FILE.dsse.json (one signature per key, with an algorithm field of
+ed25519, ml-dsa-65, hss-lms or xmss). Stateful keys are persisted
+atomically before output is written.
 .B \-\-type
 sets the DSSE payload type; it defaults to
 .B application/vnd.cyclonedx+json
@@ -90,14 +119,18 @@ for *.spdx.json and
 .B application/octet-stream
 otherwise.
 .TP
-.B verify FILE [\-\-pub KEY_OR_KEYRING] [\-\-pq-pub PQ.pub.pem] [\-\-signature FILE] [\-\-min-signatures N]
+.B verify FILE [\-\-pub KEY_OR_KEYRING] [\-\-pq-pub PQ.pub.pem] [\-\-lms-pub LMS.pub.pem] [\-\-xmss-pub XMSS.pub.pem] [\-\-signature FILE] [\-\-min-signatures N]
 Verify a detached signature (default FILE.sig, hex or base64 Ed25519)
 or a DSSE envelope (auto-detected by a leading '{') against FILE.
 At least one of
-.B \-\-pub
+.BR \-\-pub ,
+.BR \-\-pq-pub ,
+.B \-\-lms-pub
 or
-.B \-\-pq-pub
-is required.
+.B \-\-xmss-pub
+is required. DSSE signatures are verified according to their alg field;
+unknown algorithms and wrong lengths fail closed. Revocation keyids apply
+to all algorithms.
 .B \-\-pub
 may name a PEM public key or a keyring directory of PEM keys; keyring
 revocation is read from revoked.txt or from a DSSE-signed revocation
@@ -126,7 +159,7 @@ stdout when
 .B \-\-out
 is omitted).
 .TP
-.B check [\-\-sbom FILE] [\-\-binary FILE] [\-\-vex FILE] [\-\-vuln OSV.json] [\-\-kev FILE] [\-\-signature FILE \-\-pub KEY_OR_KEYRING [\-\-pq-pub FILE] [\-\-min-signatures N]] [\-\-sarif OUT.sarif] [\-\-strict]
+.B check [\-\-sbom FILE] [\-\-binary FILE] [\-\-vex FILE] [\-\-vuln OSV.json] [\-\-kev FILE] [\-\-signature FILE \-\-pub KEY_OR_KEYRING [\-\-pq-pub FILE] [\-\-lms-pub FILE] [\-\-xmss-pub FILE] [\-\-min-signatures N]] [\-\-policy FILE] [\-\-sarif OUT.sarif] [\-\-strict]
 Offline CI gate. The SBOM defaults to sbom.cdx.json and may also be
 given positionally. When
 .B \-\-kev
@@ -186,13 +219,22 @@ product/component-name heuristic is used. Uncleared matches exit 2.
 .IP 7.
 .B \-\-strict
 requires VEX evidence to be present.
+.IP 8.
+With
+.B \-\-policy
+or an auto-discovered .crakit/policy.toml, a strict TOML-subset policy is
+enforced; missing explicit files and malformed policies fail closed
+(exit 2). Supported keys: require_signature, min_signatures,
+require_vex, require_vulnerability_scan, require_kev, require_binary,
+max_kev_age_days, allowed_licenses and denied_licenses. License matching
+is exact and case-sensitive; missing licenses count as NOASSERTION.
 .RE
 .IP
-The final PASS line names which evidence was checked and which
-evaluations were skipped. With
+The final PASS line names which evidence was checked, whether a policy
+was applied, and which evaluations were skipped. With
 .BR \-\-sarif,
 a SARIF 2.1.0 log is written on every exit path using rule ids
-CRA-SBOM, CRA-SIGNATURE, CRA-VEX, CRA-VULN and CRA-KEV.
+CRA-SBOM, CRA-SIGNATURE, CRA-VEX, CRA-VULN, CRA-KEV and CRA-POLICY.
 .TP
 .B cbom [\-\-project-root DIR] [\-\-out FILE]
 Scan source and text files under DIR (default .) for cryptographic API
@@ -275,6 +317,10 @@ Default KEV snapshot auto-discovered by
 .TP
 .I .crakit/vuln.json
 Default OSV-style vulnerability data auto-discovered by
+.BR check .
+.TP
+.I .crakit/policy.toml
+Optional policy rules auto-discovered by
 .BR check .
 .TP
 .I revoked.txt

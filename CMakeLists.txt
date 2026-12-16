@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 1.0.0 LANGUAGES C)
+project(cra-kit VERSION 1.1.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -115,7 +115,7 @@ target_include_directories(cra-kit PRIVATE src include vendor/monocypher
   vendor/pqclean/ml-dsa-65 vendor/pqclean/common vendor/hash-sigs vendor/xmss)
 
 # Reproducible: no build timestamp in binary
-target_compile_definitions(cra-kit PRIVATE CRA_KIT_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(cra-kit PRIVATE CRA_VERSION="${PROJECT_VERSION}" CRA_KIT_VERSION="${PROJECT_VERSION}")
 
 enable_testing()
 add_test(NAME help COMMAND cra-kit --help)

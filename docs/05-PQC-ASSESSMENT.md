@@ -4,7 +4,7 @@
 
 Post-quantum signature migration is **not required** for current CRA products: CRA does not mandate post-quantum algorithms, and NIST standards (FIPS 203/204/205, August 2024) are available but not mandated for commercial products. Crypto agility and an accurate cryptographic inventory are required in practice, particularly for customers subject to EU Quantum Act procurement or NIS2 requirements.
 
-cra-kit uses Ed25519 for signatures and SHA-256/SHA-512 for integrity hashing, and provides optional **ML-DSA-65 dual signatures** (FIPS 204) inside DSSE envelopes. Ed25519 is Shor-vulnerable; ML-DSA-65 is post-quantum. Hashes are not replaced by post-quantum algorithms.
+cra-kit uses Ed25519 for signatures and SHA-256/SHA-512 for integrity hashing, and provides optional **ML-DSA-65 dual signatures** (FIPS 204, stateless) plus optional **HSS/LMS** (RFC 8554) and **XMSS** (RFC 8391) stateful hash-based signatures in DSSE envelopes. Ed25519 is Shor-vulnerable; ML-DSA-65, HSS/LMS and XMSS are post-quantum. Hashes are not replaced by post-quantum algorithms.
 
 ## 5.2 What post-quantum cryptography affects
 
@@ -18,32 +18,36 @@ The only quantum-vulnerable primitive in cra-kit is Ed25519 used for signatures.
 
 | Source | Requirement | Relevance |
 |---|---|---|
-| NIST FIPS 203/204/205 | ML-KEM, ML-DSA, SLH-DSA finalized and available | ML-DSA-65 is implemented as an optional second signature |
-| NSA CNSA 2.0 | ML-KEM-1024, ML-DSA-87, LMS/XMSS for National Security Systems; new NSS acquisitions from 2027 | NSS-only; parameters are large (ML-DSA-87 signature is 4627 bytes) and not appropriate as a default |
-| NIST IR 8547 / OMB M-26-15 | High-value federal systems: PQC key establishment by 2030, signatures by 2031; timeline may tighten | Track; optional dual signatures are available for transition planning |
+| NIST FIPS 203/204/205 | ML-KEM, ML-DSA, SLH-DSA finalized and available | ML-DSA-65 is implemented as an optional stateless second signature |
+| NSA CNSA 2.0 | ML-KEM-1024, ML-DSA-87, LMS/XMSS for National Security Systems; new NSS acquisitions from 2027 | NSS-only; parameter and key-management requirements are strict, so ML-DSA-87 is not a default. HSS/LMS and XMSS are available as opt-in firmware-signing options |
+| NIST SP 800-208 | Stateful hash-based signature schemes (LMS/HSS and XMSS); state management is mandatory | HSS/LMS and XMSS support is opt-in, with locked state files and atomic persistence |
+| NIST IR 8547 / OMB M-26-15 | High-value federal systems: PQC key establishment by 2030, signatures by 2031; timeline may tighten | Track; optional dual/stateful signatures are available for transition planning |
 | EU CRA | No post-quantum algorithm mandate; requires SBOM, vulnerability handling, secure updates | Met today with Ed25519 and SHA-256/512 |
-| EU Quantum Act proposal COM(2026) 965 Art. 21 and EU PQC roadmap | NIS2 public administrations procure PQC-capable, crypto-agile products; high-risk migration by 2030, medium by 2035; CBOM as evidence | Crypto agility, dual signatures and CBOM inventory are available |
+| EU Quantum Act proposal COM(2026) 965 Art. 21 and EU PQC roadmap | NIS2 public administrations procure PQC-capable, crypto-agile products; high-risk migration by 2030, medium by 2035; CBOM as evidence | Crypto agility, dual/stateful signatures and CBOM inventory are available |
 | CycloneDX 1.7 / ECMA-424 | Adds `cryptoProperties.nistQuantumSecurityLevel` and composite signatures | CBOM output carries quantum levels |
 
 ## 5.4 Current implementation
 
 - **Ed25519** (RFC 8032) via vendored Monocypher; detached signatures and DSSE envelopes.
 - **ML-DSA-65** (FIPS 204) via vendored PQClean clean sources: public key 1952 bytes, secret key 4032 bytes, signature 3309 bytes; signing is hedged (fresh randomness per signature).
-- **DSSE signatures** carry an `alg` field (`ed25519` or `ml-dsa-65`) and the key identifier. Verification accepts `--pub` (Ed25519 key or keyring) and `--pq-pub` (ML-DSA-65 public key).
-- **Dual signing**: `keygen --pq-out pq.pem --pq-pub pqpub.pem` generates the ML-DSA-65 key pair; `sbom --key key.pem --pq-key pq.pem` and `sign FILE --key key.pem --pq-key pq.pem` add both signatures. Verify dual signatures with `--pub key.pub --pq-pub pqpub.pem --min-signatures 2`.
-- **Key protection**: `--passphrase-file` encrypts Ed25519 and ML-DSA-65 private keys with Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305.
+- **HSS/LMS** (RFC 8554) via vendored Cisco hash-sigs: HSS levels=2, `LMS_SHA256_M32_H5` at both levels, `LMOTS_SHA256_N32_W8`; public key 60 bytes, signature 2644 bytes, private state blob 536 bytes, capacity 1024 signatures.
+- **XMSS** (RFC 8391) via the vendored XMSS reference implementation: `XMSS-SHA2_10_256` (OID `0x00000001`); public key 68 bytes, private key 136 bytes, signature 2500 bytes, 1023 usable signatures (the final tree index is reserved as an exhausted marker).
+- **DSSE signatures** carry an `alg` field (`ed25519`, `ml-dsa-65`, `hss-lms` or `xmss`) and the key identifier. Verification accepts `--pub` (Ed25519 key or keyring), `--pq-pub`, `--lms-pub` and `--xmss-pub`; unknown algorithms and wrong lengths fail closed.
+- **Signing**: `keygen --pq-out pq.pem --pq-pub pqpub.pem` generates ML-DSA-65 keys; `--lms-out/--lms-pub` and `--xmss-out/--xmss-pub` generate stateful key pairs. `sbom` and `sign` accept `--pq-key`, `--lms-key` and `--xmss-key` alongside `--key`. Verify with `--min-signatures N` and the corresponding public keys (for example `--pub key.pub --pq-pub pqpub.pem --lms-pub lms.pub.pem --xmss-pub xmss.pub.pem --min-signatures 4`).
+- **Stateful key handling**: HSS/LMS and XMSS signing takes an exclusive advisory lock on `<keyfile>.lock`, advances the index, and atomically rewrites the private key (temporary file, `0600`, fsync, rename, directory fsync) before writing output. Exhausted keys fail closed. Stateful keys must not be cloned or restored from stale backups.
+- **Key protection**: `--passphrase-file` encrypts Ed25519, ML-DSA-65, HSS/LMS and XMSS private keys with Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305.
 - **Hashes**: SHA-256 and SHA-512 (FIPS 180-4, in-tree, known-answer tested).
 - **Randomness**: `/dev/urandom`.
 - **CBOM**: classifies Ed25519, X25519, RSA, ECDSA and DSA as `quantumLevel: 0` (Shor-vulnerable), AES-128 and SHA-256 as Grover-weakened, AES-256/SHA-384/SHA-512 as classical-ok, and ML-KEM/ML-DSA/SLH-DSA as post-quantum.
 - **Self-inventory**: release artifacts include per-architecture `cbom.self-*.json` and `sbom.self-*.cdx.json` / `.spdx.json`.
-- **Known-answer test**: `tests/test_mldsa.c` verifies a static ML-DSA-65 vector generated with an independent implementation (Python `cryptography`, OpenSSL), plus tamper and roundtrip checks.
+- **Known-answer tests**: `tests/test_mldsa.c` verifies a static ML-DSA-65 vector generated with an independent implementation (Python `cryptography`, OpenSSL); `tests/test_stateful.c` includes LMS and fixed-seed XMSS known-answer vectors plus tamper, state-progression and exhaustion checks.
 
 ## 5.5 Remaining post-quantum work
 
-- LMS/XMSS option for firmware signing (hash-based, stateful; state-management warnings per SP 800-208).
-- Policy defaults that require both signatures for specific product classes (today enforced per invocation with `--min-signatures 2`).
+- Algorithm-specific policy constraints (for example requiring ML-DSA-65 or HSS/LMS/XMSS explicitly, not only a signature count).
 - ML-DSA-87 is intentionally not used as a default; its 4627-byte signature is unsuitable for constrained targets.
+- Hardware-backed stateful key storage (HSM/PKCS#11) for HSS/LMS and XMSS; current state persistence is file-based with advisory locking.
 
 ## 5.6 Statement for the Technical File
 
-> cra-kit signs artifacts with Ed25519 and supports optional ML-DSA-65 (FIPS 204) dual signatures in DSSE envelopes; SHA-256/SHA-512 are used for integrity hashing. Ed25519 is quantum-vulnerable (Shor's algorithm) and is classified as quantum security level 0 in the CBOM; ML-DSA-65 is classified as post-quantum. Verification can require both signatures with `--min-signatures 2` and the corresponding Ed25519 and ML-DSA-65 public keys. No post-quantum migration is required for current CRA obligations; customers with support periods beyond 2031 or post-quantum procurement requirements can enable ML-DSA-65 dual signatures.
+> cra-kit signs artifacts with Ed25519 and supports optional ML-DSA-65 (FIPS 204) and optional stateful HSS/LMS (RFC 8554) and XMSS (RFC 8391) signatures in DSSE envelopes; SHA-256/SHA-512 are used for integrity hashing. Ed25519 is quantum-vulnerable (Shor's algorithm) and is classified as quantum security level 0 in the CBOM; ML-DSA-65, HSS/LMS and XMSS are classified as post-quantum. Verification can require multiple signatures with `--min-signatures` and the corresponding public keys. No post-quantum migration is required for current CRA obligations; customers with support periods beyond 2031 or post-quantum procurement requirements can enable ML-DSA-65 dual signatures or stateful hash-based firmware signing.

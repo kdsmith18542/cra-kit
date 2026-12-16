@@ -5,9 +5,64 @@ All notable changes to cra-kit are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-16
 
-_No changes yet._
+### Added
+
+- Package ownership enrichment for `sbom`: dpkg and apk sysroot databases
+  (`--pkg-db`), rpm manifests (`--rpm-manifest`) and repeatable Yocto SPDX
+  2.2/2.3 JSON import (`--yocto-spdx`) add package name, version, purl,
+  supplier and license to matched components (`cra:identity=known-package`,
+  `cra:ownership=<source>`), with deterministic path/source matching and
+  fail-closed parsing.
+- Dedicated ARM armlink/Keil and IAR ILINK linker-map parsers, preserving
+  paths for component hashing and retaining the generic token-scan fallback
+  for other map formats.
+- ELF metadata properties: `cra:elf-needed` (`DT_NEEDED`),
+  `cra:elf-runpath` (`DT_RUNPATH`/`DT_RPATH`) and `cra:elf-producer`
+  (`.comment`), for 32/64-bit little- and big-endian ELF.
+- Optional policy rule engine for `check` (`.crakit/policy.toml` or
+  `--policy FILE`): `require_signature`, `min_signatures`, `require_vex`,
+  `require_vulnerability_scan`, `require_kev`, `require_binary`,
+  `max_kev_age_days`, `allowed_licenses` and `denied_licenses`. Malformed or
+  unknown policies fail closed; failures are reported under SARIF rule
+  `CRA-POLICY`.
+- Stateful hash-based firmware signing: HSS/LMS (vendored Cisco hash-sigs;
+  HSS L=2, LMS_SHA256_M32_H5, LMOTS_SHA256_N32_W8; 1024 signatures) and
+  XMSS (vendored reference implementation; XMSS-SHA2_10_256; 1023 usable
+  signatures). `keygen` adds `--lms-out/--lms-pub` and
+  `--xmss-out/--xmss-pub`; `sign`/`sbom` add `--lms-key`/`--xmss-key`;
+  `verify`/`check` add `--lms-pub`/`--xmss-pub`. DSSE signatures carry
+  `alg` values `hss-lms` and `xmss`. Stateful private keys support
+  passphrase encryption, exclusive advisory locking and atomic state
+  persistence before output is written.
+- OSV maturity: records with a non-empty `withdrawn` timestamp are skipped
+  (including KEV-through-OSV resolution); severity from `severity[]` or
+  `database_specific.severity` is appended to match reports; purl name and
+  version segments are percent-decoded (keeping `+` literal and stripping
+  qualifiers/subpaths).
+- `diff` compares SHA-512, purl and license in addition to SHA-256, with
+  deterministic per-field change lines.
+- Packaging and installation: `cmake --install`, `cpack` TGZ/DEB packages,
+  `cra-kit(1)` man page, bash and zsh completions, and `CHANGELOG.md`.
+- CI: coverage job (`gcovr`, 50% line gate), pinned Python dependencies in
+  `requirements-ci.txt`, and retry/timeout-hardened apt operations in CI and
+  release workflows.
+
+### Changed
+
+- `keygen --passphrase-file` encrypts all private key types (Ed25519,
+  ML-DSA-65, HSS/LMS, XMSS) with Argon2id + XChaCha20-Poly1305.
+- `verify` and `check` accept any combination of Ed25519, ML-DSA-65,
+  HSS/LMS and XMSS public keys for DSSE verification and threshold counting;
+  revocation keyids apply across algorithms.
+- `check` final PASS line names an applied policy; SARIF output gains the
+  `CRA-POLICY` rule.
+
+### Fixed
+
+- `check` signature validation now reports per-algorithm counts when
+  stateful or post-quantum public keys are supplied.
 
 ## [1.0.0] - 2026-12-16
 
@@ -33,26 +88,21 @@ _No changes yet._
 - Offline CI gate (`cra-kit check`): SBOM structure validation, binary
   hash binding and staleness, signature/revocation checks, VEX triage,
   CISA KEV snapshot age/content checks, and OSV-style vulnerability
-  matching with ecosystem-aware purl matching, version ranges, KEV
-  resolution through OSV records, withdrawn-record handling, severity
-  reporting and percent-decoded purl parsing. Optional SARIF 2.1.0 output
-  (`--sarif`) and strict mode (`--strict`).
+  matching with ecosystem-aware purl matching, version ranges and KEV
+  resolution through OSV records. Optional SARIF 2.1.0 output (`--sarif`)
+  and strict mode (`--strict`).
 - Cryptographic inventory token scan (`cra-kit cbom`) with quantum security
   levels and CycloneDX CBOM output.
 - Technical File templates (`cra-kit docs`) and project skeleton
   (`cra-kit init`), including support-period configuration, STRIDE
   prompts, RFC 9116 `security.txt`, update procedure and PQC statement.
 - SBOM comparison (`cra-kit diff`) covering added, removed and changed
-  components across SHA-256, SHA-512, purl and license fields.
-- Packaging and installation: `cmake --install`, `docs/cra-kit.1` man
-  page, bash and zsh completions (`packaging/`), and CPack TGZ/DEB
-  packages.
+  components by name, version and SHA-256.
 - CI and release automation: format validation against CycloneDX/SPDX
-  schemas with pinned Python dependencies (`requirements-ci.txt`),
-  reproducibility checks, stripped static cross-architecture release
+  schemas, reproducibility checks, stripped static cross-architecture release
   builds with build-provenance attestations and self-SBOM/CBOM artifacts,
-  libFuzzer targets with nightly fuzzing, performance benchmark, and a
-  coverage job with gcovr.
+  libFuzzer targets with nightly fuzzing, and a 50kLOC performance
+  benchmark.
 
-[Unreleased]: https://github.com/kdsmith18542/cra-kit/compare/v1.0.0...HEAD
+[1.1.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/kdsmith18542/cra-kit/releases/tag/v1.0.0

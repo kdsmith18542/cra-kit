@@ -6,7 +6,7 @@ _cra-kit() {
     local -a commands global_opts
     commands=(
         'init:Create .crakit skeleton'
-        'keygen:Generate Ed25519 and optional ML-DSA-65 keypairs'
+        'keygen:Generate Ed25519, ML-DSA-65, HSS-LMS or XMSS keypairs'
         'sbom:Build CycloneDX/SPDX SBOM from build truth'
         'sign:Sign any file (detached + DSSE envelopes)'
         'verify:Verify detached or DSSE signatures offline'
@@ -43,6 +43,10 @@ _cra-kit() {
                         '--pub[Public key output path]:file:_files' \
                         '--pq-out[ML-DSA-65 private key path]:file:_files' \
                         '--pq-pub[ML-DSA-65 public key path]:file:_files' \
+                        '--lms-out[HSS/LMS private key path]:file:_files' \
+                        '--lms-pub[HSS/LMS public key path]:file:_files' \
+                        '--xmss-out[XMSS private key path]:file:_files' \
+                        '--xmss-pub[XMSS public key path]:file:_files' \
                         '--passphrase-file[Passphrase file for key encryption]:file:_files' \
                         '--force[Overwrite existing key files]' \
                         '-h[Show help]' '--help[Show help]'
@@ -53,8 +57,13 @@ _cra-kit() {
                         '--binary[ELF binary file]:file:_files' \
                         '--ccdb[compile_commands.json]:file:_files' \
                         '--build-log[Build log file]:file:_files' \
+                        '--pkg-db[dpkg/apk sysroot directory]:dir:_files -/' \
+                        '--rpm-manifest[rpm query manifest file]:file:_files' \
+                        '*--yocto-spdx[Yocto SPDX JSON file (repeatable)]:file:_files' \
                         '*--key[Ed25519 private key (repeatable)]:file:_files' \
                         '--pq-key[ML-DSA-65 private key]:file:_files' \
+                        '--lms-key[HSS/LMS private key]:file:_files' \
+                        '--xmss-key[XMSS private key]:file:_files' \
                         '--cdx[CycloneDX output file]:file:_files' \
                         '--spdx[SPDX output file]:file:_files' \
                         '-h[Show help]' '--help[Show help]'
@@ -63,6 +72,8 @@ _cra-kit() {
                     _arguments \
                         '*--key[Ed25519 private key (repeatable)]:file:_files' \
                         '--pq-key[ML-DSA-65 private key]:file:_files' \
+                        '--lms-key[HSS/LMS private key]:file:_files' \
+                        '--xmss-key[XMSS private key]:file:_files' \
                         '--type[DSSE payload MIME type]:MIME type:' \
                         '1:file:_files' \
                         '-h[Show help]' '--help[Show help]'
@@ -71,6 +82,8 @@ _cra-kit() {
                     _arguments \
                         '--pub[Public key PEM or keyring directory]:file:_files' \
                         '--pq-pub[ML-DSA-65 public key]:file:_files' \
+                        '--lms-pub[HSS/LMS public key]:file:_files' \
+                        '--xmss-pub[XMSS public key]:file:_files' \
                         '--signature[Signature file]:file:_files' \
                         '--min-signatures[Minimum valid signatures]:N:' \
                         '1:file:_files' \
@@ -129,7 +142,10 @@ _cra-kit() {
                         '--signature[Signature file]:file:_files' \
                         '--pub[Public key PEM or keyring directory]:file:_files' \
                         '--pq-pub[ML-DSA-65 public key]:file:_files' \
+                        '--lms-pub[HSS/LMS public key]:file:_files' \
+                        '--xmss-pub[XMSS public key]:file:_files' \
                         '--min-signatures[Minimum valid signatures]:N:' \
+                        '--policy[Policy TOML file]:file:_files' \
                         '--sarif[SARIF output file]:file:_files' \
                         '--strict[Require VEX evidence]' \
                         '1:SBOM file:_files' \

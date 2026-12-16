@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fuzz harness for the linker-map parser.
-// Build: clang -fsanitize=fuzzer,address,undefined -Isrc tests/fuzz_map.c src/map_gnu.c -o fuzz_map
-// Local smoke: cc -DFUZZ_STANDALONE -Isrc tests/fuzz_map.c src/map_gnu.c -o fuzz_map
+// Build: clang -fsanitize=fuzzer,address,undefined -Isrc tests/fuzz_map.c src/map_gnu.c src/map_arm.c src/map_iar.c src/map_other.c -o fuzz_map
+// Local smoke: cc -DFUZZ_STANDALONE -Isrc tests/fuzz_map.c src/map_gnu.c src/map_arm.c src/map_iar.c src/map_other.c -o fuzz_map
 #define _POSIX_C_SOURCE 200809L
 #include <stddef.h>
 #include <stdint.h>
@@ -23,6 +23,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     cra_component_t out[16];
     size_t n = 0;
     map_parse_gnu(path, out, 16, &n);
+    if (map_is_armlink(path)) map_parse_armlink(path, out, 16, &n);
+    if (map_is_iar(path)) map_parse_iar(path, out, 16, &n);
+    map_parse_generic(path, out, 16, &n);
     remove(path);
     return 0;
 }

@@ -3,7 +3,7 @@
 ## Global behavior
 
 - Exit codes: `0` pass, `2` policy failure or invalid evidence, `3` usage error, `4` signature verification failure.
-- All outputs are offline and deterministic for identical inputs and keys (SPDX creation date honours `SOURCE_DATE_EPOCH`). ML-DSA-65 uses hedged signing, so DSSE output containing an ML-DSA-65 signature is randomized per run.
+- All outputs are offline and deterministic for identical inputs and Ed25519 keys (SPDX creation date honours `SOURCE_DATE_EPOCH`). ML-DSA-65 uses hedged signing, and HSS/LMS and XMSS signatures advance stateful keys, so DSSE output containing any of those algorithms is not byte-identical across runs.
 - Missing or unreadable evidence is reported as `FAIL` or `skip`; the tool does not print `clean` without evidence.
 
 ## `cra-kit init [--force]`
@@ -12,36 +12,37 @@ Creates the working skeleton: `.crakit/config.toml` (support period, SBOM format
 
 ## `cra-kit keygen [options]`
 
-Options: `--out key.pem`, `--pub pub.pem`, `--pq-out pq.pem`, `--pq-pub pqpub.pem`, `--passphrase-file FILE`, `--force`.
+Options: `--out key.pem`, `--pub pub.pem`, `--pq-out pq.pem`, `--pq-pub pqpub.pem`, `--lms-out lms.pem`, `--lms-pub lms.pub.pem`, `--xmss-out xmss.pem`, `--xmss-pub xmss.pub.pem`, `--passphrase-file FILE`, `--force`.
 
-- Generates an Ed25519 key pair from `/dev/urandom` (PKCS#8 private PEM, `0600`; SPKI public PEM, `0644`).
+- Generates an Ed25519 key pair from `/dev/urandom` (PKCS#8 private PEM, `0600`; SPKI public PEM, `0644`). If only stateful key flags are given, an Ed25519 pair is not generated.
 - With both `--pq-out` and `--pq-pub`, also generates an ML-DSA-65 key pair (FIPS 204): private file stores secret and public key bytes (`0600`), public file stores the public key (`0644`), both using CRA-KIT PEM labels.
-- With `--passphrase-file FILE`, private keys (Ed25519 and ML-DSA-65) are encrypted using Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305; the passphrase is the first line of the file, trailing newline stripped. Loading encrypted keys reads `CRA_KIT_PASSPHRASE_FILE` or `CRA_KIT_PASSPHRASE` from the environment.
-- Prints `keyid = SHA-256(public key)[0:8]` as 16 hex characters (and `pq keyid` for ML-DSA-65).
+- With both `--lms-out` and `--lms-pub`, generates a stateful HSS/LMS key pair: HSS levels=2, LMS_SHA256_M32_H5 at both levels, LMOTS_SHA256_N32_W8; public key 60 bytes, signature 2644 bytes, capacity 1024 signatures. With both `--xmss-out` and `--xmss-pub`, generates an XMSS key pair (`XMSS-SHA2_10_256`, OID `0x00000001`): public key 68 bytes, private key 136 bytes, signature 2500 bytes, 1023 usable signatures (the final tree index is reserved as an exhausted marker). Stateful private keys must never be cloned or rolled back; each signature advances and persists state.
+- With `--passphrase-file FILE`, private keys (Ed25519, ML-DSA-65, HSS/LMS and XMSS) are encrypted using Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305; the passphrase is the first line of the file, trailing newline stripped. Loading encrypted keys reads `CRA_KIT_PASSPHRASE_FILE` or `CRA_KIT_PASSPHRASE` from the environment.
+- Prints `keyid = SHA-256(public key)[0:8]` as 16 hex characters (and `pq`/`lms`/`xmss keyid` lines for the other algorithms).
 - Refuses to overwrite existing files without `--force`. Prints a warning when a private key is unencrypted.
 
 ## `cra-kit sbom [options]`
 
-Options: `--map FILE`, `--ccdb FILE`, `--build-log FILE`, `--binary FILE`, `--pkg-db DIR`, `--rpm-manifest FILE`, `--yocto-spdx FILE` (repeatable, up to 8), `--cdx OUT` (default `sbom.cdx.json`), `--spdx OUT`, `--key PRIVATE.pem` (repeatable, up to 8 keys), `--pq-key PQ.pem`. At least one input is required; `--pq-key` requires at least one Ed25519 `--key`.
+Options: `--map FILE`, `--ccdb FILE`, `--build-log FILE`, `--binary FILE`, `--pkg-db DIR`, `--rpm-manifest FILE`, `--yocto-spdx FILE` (repeatable, up to 8), `--cdx OUT` (default `sbom.cdx.json`), `--spdx OUT`, `--key PRIVATE.pem` (repeatable, up to 8 keys), `--pq-key PQ.pem`, `--lms-key LMS.pem`, `--xmss-key XMSS.pem`. At least one input is required; `--pq-key` requires at least one Ed25519 `--key`.
 
-- Components come from the linker map, `compile_commands.json` and build-log link tokens. GNU ld/LLD maps use the native parsers; other map formats (ARM armlink/Keil, IAR) are scanned for object/archive tokens. When map or build-log data is present, `compile_commands.json` entries are pruned to linked translation units.
-- Binary outputs include SHA-256 and SHA-512 of the artifact and the ELF Build-ID as a property (ELF32/ELF64, little- and big-endian).
+- Components come from the linker map, `compile_commands.json` and build-log link tokens. GNU ld/LLD maps use the native parsers; ARM armlink/Keil maps use a dedicated component-size table parser (excluding objects with no included row); IAR ILINK maps use a dedicated MODULE SUMMARY parser; other formats fall back to a generic object/archive token scan. When map or build-log data is present, `compile_commands.json` entries are pruned to linked translation units.
+- Binary outputs include SHA-256 and SHA-512 of the artifact and the ELF Build-ID as a property (ELF32/ELF64, little- and big-endian). ELF metadata adds root properties `cra:elf-needed`, `cra:elf-runpath` (DT_RUNPATH, falling back to DT_RPATH) and `cra:elf-producer` (`.comment` strings) when present.
 - Component hashes cover locatable object files or archive members. A purl is emitted for an explicitly vendored identity (`vendor/<name>/<version>/`, `third_party/<name>-<version>/`, etc.) or a matched package ownership input; otherwise supplier and license are `NOASSERTION`.
 - Package ownership enrichment: `--pkg-db DIR` loads dpkg (`DIR/var/lib/dpkg/status` + `DIR/var/lib/dpkg/info/<pkg>.list` or `<pkg>:<arch>.list`) and/or apk (`DIR/lib/apk/db/installed`, fallback `DIR/var/lib/apk/db/installed`); `--rpm-manifest FILE` loads rpm query header/file lines (`NAME<TAB>VERSION-RELEASE<TAB>ARCH<TAB>LICENSE<TAB>VENDOR` then `/...` paths); `--yocto-spdx FILE` imports Yocto create-spdx 2.2/2.3 JSON (repeatable). Malformed, unreadable, empty or over-cap inputs fail closed (exit `2`). Matched components get honest package name/version/purl/supplier/license (`cra:identity` = `known-package`, `cra:ownership` = source); Yocto SPDX files match component source/path by path-segment suffix or basename and package names may match a whole source/path segment optionally followed by `-<version>` or `/<version>`, with deterministic tie-break by longest matched suffix, then source/name/version.
 - `--cdx` emits CycloneDX 1.6 JSON. `--spdx` emits SPDX 2.3 JSON with packages, checksums, purl external references, and `DESCRIBES`/`DEPENDS_ON` relationships.
-- With `--key` / `--pq-key`, signs the CycloneDX output and, when `--spdx` is given, the SPDX output. Each signed file gets `<file>.sig` (detached Ed25519 signature from the first key) and `<file>.dsse.json` (one signature per key, with `alg` `ed25519` or `ml-dsa-65`).
+- With `--key`, `--pq-key`, `--lms-key` and/or `--xmss-key`, signs the CycloneDX output and, when `--spdx` is given, the SPDX output. Each signed file gets `<file>.sig` (detached Ed25519 signature from the first key, when `--key` is given) and `<file>.dsse.json` (one signature per key, with `alg` `ed25519`, `ml-dsa-65`, `hss-lms` or `xmss`). Stateful keys are signed and their updated state is persisted atomically before output is written.
 
-## `cra-kit sign FILE --key PRIVATE.pem [--key PRIVATE2.pem ...] [--pq-key PQ.pem] [--type MIME]`
+## `cra-kit sign FILE [--key PRIVATE.pem]... [--pq-key PQ.pem] [--lms-key LMS.pem] [--xmss-key XMSS.pem] [--type MIME]`
 
-Signs any file with one or more Ed25519 keys and an optional ML-DSA-65 key. Writes `FILE.sig` (detached signature from the first Ed25519 key) and `FILE.dsse.json` (one signature per key with `alg`). The payload type defaults to `application/vnd.cyclonedx+json` for `*.cdx.json`, `application/spdx+json` for `*.spdx.json`, and `application/octet-stream` otherwise.
+Signs any file with up to 8 Ed25519 keys and optional ML-DSA-65, HSS/LMS and XMSS keys; at least one key is required. Writes `FILE.sig` (detached signature from the first Ed25519 key, only when `--key` is given) and `FILE.dsse.json` (one signature per key with `alg`). The payload type defaults to `application/vnd.cyclonedx+json` for `*.cdx.json`, `application/spdx+json` for `*.spdx.json`, and `application/octet-stream` otherwise.
 
 ## `cra-kit verify FILE [options]`
 
-Options: `--pub KEY_OR_KEYRING`, `--pq-pub PQ.pub.pem`, `--signature FILE`, `--min-signatures N` (1..64, default 1). At least one of `--pub` or `--pq-pub` is required.
+Options: `--pub KEY_OR_KEYRING`, `--pq-pub PQ.pub.pem`, `--lms-pub LMS.pub.pem`, `--xmss-pub XMSS.pub.pem`, `--signature FILE`, `--min-signatures N` (1..64, default 1). At least one of `--pub`, `--pq-pub`, `--lms-pub` or `--xmss-pub` is required.
 
 - Default signature path is `FILE.sig`.
-- Accepts a detached signature (hex or base64, Ed25519) or a DSSE envelope (auto-detected by a leading `{`). For DSSE, the envelope payload must match `FILE` byte-for-byte; each signature entry is verified according to its `alg` (`ed25519` against `--pub` keys, `ml-dsa-65` against `--pq-pub`).
-- `--pub` may be a PEM public key file or a keyring directory of PEM keys. Keyring revocation sources:
+- Accepts a detached signature (hex or base64, Ed25519) or a DSSE envelope (auto-detected by a leading `{`). For DSSE, the envelope payload must match `FILE` byte-for-byte; each signature entry is verified according to its `alg` (`ed25519` against `--pub` keys, `ml-dsa-65` against `--pq-pub`, `hss-lms` against `--lms-pub`, `xmss` against `--xmss-pub`). Unknown algorithms and wrong signature lengths fail closed.
+- `--pub` may be a PEM public key file or a keyring directory of PEM keys. Keyring revocation sources (revocation keyids apply to signatures from all algorithms):
   - `revoked.txt`: legacy plain keyid list (one per line, `#` comments allowed).
   - `revoked.json.dsse.json` + `revocation.pub.pem`: DSSE-signed revocation list (`payloadType` `application/vnd.cra-kit.revocation+json`, payload `{"revoked":["<keyid>",...]}`) verified with the Ed25519 key in `revocation.pub.pem`. If present but invalid, verification fails closed.
 - Valid signatures are counted once per distinct signature value (duplicate replay does not raise the count). Revoked signatures do not count.
@@ -57,21 +58,22 @@ Options: `--pub KEY_OR_KEYRING`, `--pq-pub PQ.pub.pem`, `--signature FILE`, `--m
 
 ## `cra-kit check [options]`
 
-Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING [--pq-pub PQ.pub.pem] [--min-signatures N]`, `--sarif OUT.sarif`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
+Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING [--pq-pub PQ.pub.pem] [--lms-pub LMS.pub.pem] [--xmss-pub XMSS.pub.pem] [--min-signatures N]`, `--policy FILE`, `--sarif OUT.sarif`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
 
 Checks performed:
 
 1. SBOM exists, is valid JSON, is CycloneDX 1.6, has unique `bom-ref` values, at least one component, and well-formed hashes for known algorithms.
 2. With `--binary`: SBOM root SHA-256 and SHA-512 match the binary, and the SBOM is not older than the binary.
-3. With `--signature`: same verification and threshold rules as `verify` (exit `4` on failure).
+3. With `--signature`: same verification, algorithm and threshold rules as `verify` (exit `4` on failure).
 4. VEX input (`--vex` or `.crakit/vex.jsonl`) must parse. `--vex` accepts CycloneDX VEX (`vulnerabilities[].id` + `analysis.state`) and OpenVEX (`statements[].vulnerability.name` + `status`). Malformed stores fail closed.
 5. With `--vuln`: OSV-style records are evaluated against component name/purl name, optional version from the SBOM or purl, and explicit version lists or `introduced`/`fixed`/`last_affected` ranges. When the OSV package names an ecosystem with a known purl type (deb, apk, rpm, pypi, npm, cargo, golang, maven, nuget, gem, composer, github, generic), the component purl must have that type. Purl name and version segments are percent-decoded (`+` stays literal; malformed percent escapes fail open to the raw segment) and qualifiers/subpaths are stripped before reading the version. Records with a non-empty `withdrawn` timestamp are counted in the record total but never matched; matched report lines append severity from `severity[]` or `database_specific.severity` when present. Each affected component must be cleared by a VEX entry matching the record id or an alias with a clearing verdict (`not_affected`, `fixed`, `resolved`); otherwise exit `2`. A match with no component version fails closed.
 6. With `--kev`: the snapshot must have a parseable date; older than 30 days warns (fails with `--strict`). If `--vuln` is also supplied, KEV CVEs are resolved through OSV records (only KEV CVEs matching an OSV record id/alias and a component are reported); otherwise a product-name heuristic is used. Uncleared matches exit `2`.
 7. `--strict` additionally requires VEX evidence to be present.
+8. With `--policy FILE` (or an auto-discovered `.crakit/policy.toml`), a strict TOML-subset policy is enforced; missing explicit files and malformed policies fail closed (exit `2`). Supported keys: `require_signature`, `min_signatures` (1..64; effective threshold is the maximum of the CLI and policy values), `require_vex`, `require_vulnerability_scan`, `require_kev`, `require_binary`, `max_kev_age_days` (1..3650; older KEV snapshots fail with exit `2`), `allowed_licenses` and `denied_licenses` (arrays of exact, case-sensitive license strings; every top-level component license entry must be allowed / none may be denied; missing licenses count as `NOASSERTION`). Unknown keys, duplicate keys, sections, type errors and out-of-range values fail closed. SARIF rule `CRA-POLICY` records policy failures.
 
-The final PASS line names which evidence was checked and which evaluations were skipped.
+The final PASS line names which evidence was checked, whether a policy was applied, and which evaluations were skipped.
 
-With `--sarif FILE`, the check also writes a SARIF 2.1.0 log (rule ids `CRA-SBOM`, `CRA-SIGNATURE`, `CRA-VEX`, `CRA-VULN`, `CRA-KEV`) on every exit path, including per-vulnerability error results. Skipped evaluations are recorded as `note` results.
+With `--sarif FILE`, the check also writes a SARIF 2.1.0 log (rule ids `CRA-SBOM`, `CRA-SIGNATURE`, `CRA-VEX`, `CRA-VULN`, `CRA-KEV`, `CRA-POLICY`) on every exit path, including per-vulnerability error results. Skipped evaluations are recorded as `note` results.
 
 ## `cra-kit cbom --project-root DIR --out FILE`
 
@@ -83,4 +85,4 @@ Generates `technical-file/` from templates: product description, STRIDE risk ass
 
 ## `cra-kit diff A.cdx.json B.cdx.json [--fail-on-findings]`
 
-Compares component name, version, SHA-256, SHA-512, purl and license (first license expression, id or name, or `NOASSERTION`) between two CycloneDX SBOMs. Prints sorted `added`, `removed` and one deterministic `changed` line per differing field (`sha256`, `sha512`, `purl`, `license`) plus a summary count. With `--fail-on-findings`, exits `2` when differences exist. Unreadable or non-CycloneDX inputs exit `2`.
+Compares components keyed by name and version across SHA-256, SHA-512, purl and license (first license expression, id or name, or `NOASSERTION`) between two CycloneDX SBOMs. Prints sorted `added`, `removed` and one deterministic `changed` line per differing field (`sha256`, `sha512`, `purl`, `license`) plus a summary count. With `--fail-on-findings`, exits `2` when differences exist. Unreadable or non-CycloneDX inputs exit `2`.

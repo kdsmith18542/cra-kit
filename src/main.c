@@ -9,23 +9,24 @@ void print_usage(void) {
     printf("  cra-kit <command> [options]\n");
     printf("\nCommands:\n");
     printf("  init     Create .crakit/ skeleton\n");
-    printf("  sbom     Build SBOM from map/binary/ccdb [--key key.pem] [--spdx file]\n");
+    printf("  sbom     Build SBOM from map/binary/ccdb/ownership inputs [--key] [--lms-key] [--xmss-key]\n");
     printf("  vex      Triage (add/list/export)\n");
-    printf("  check    CI gate: structural + signature + KEV/VEX triage\n");
-    printf("  verify   Verify signature offline (Ed25519 detached or DSSE) [--pub pub.pem|keyring-dir]\n");
-    printf("  sign     Sign any file -> FILE.sig + FILE.dsse.json\n");
+    printf("  check    CI gate: structural + signature + KEV/VEX/OSV + policy\n");
+    printf("  verify   Verify offline (detached Ed25519 or DSSE: Ed25519/ML-DSA-65/HSS-LMS/XMSS)\n");
+    printf("  sign     Sign any file -> FILE.sig (Ed25519) + FILE.dsse.json\n");
     printf("  diff     Compare two CycloneDX SBOMs [--fail-on-findings]\n");
-    printf("  keygen   Generate Ed25519 keypair (PKCS#8/SPKI PEM)\n");
+    printf("  keygen   Generate Ed25519/ML-DSA-65/HSS-LMS/XMSS keypairs\n");
     printf("  docs     Generate technical-file/ skeleton\n");
     printf("  cbom     Crypto inventory scan\n");
     printf("  version  Print version\n");
     printf("\nGlobal:\n");
     printf("  -h, --help  Show this help\n");
     printf("\nExamples:\n");
-    printf("  cra-kit keygen --out key.pem --pub pub.pem\n");
+    printf("  cra-kit keygen --out key.pem --pub pub.pem [--pq-out pq.pem --pq-pub pqpub.pem]\n");
     printf("  cra-kit sbom --map build/firmware.map --binary build/firmware.elf --key key.pem --cdx sbom.cdx.json\n");
     printf("  cra-kit verify sbom.cdx.json --pub pub.pem --signature sbom.cdx.json.sig\n");
     printf("  cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf --signature sbom.cdx.json.sig --pub pub.pem --kev kev.json\n");
+    printf("  cra-kit check --sbom sbom.cdx.json --signature sbom.cdx.json.dsse.json --pub pub.pem --pq-pub pqpub.pem --min-signatures 2\n");
 }
 
 int main(int argc, char **argv) {

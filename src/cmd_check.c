@@ -8,7 +8,8 @@
  *    at least one component, well-formed hashes
  *  - with --binary: SBOM root SHA-256/SHA-512 match the binary and the
  *    SBOM is not older than the binary
- *  - with --signature/--pub: Ed25519 signature (detached or DSSE) is
+ *  - with --signature and --pub/--pq-pub/--lms-pub/--xmss-pub: detached
+ *    Ed25519 or DSSE (Ed25519 / ML-DSA-65 / HSS-LMS / XMSS) signature is
  *    valid and not revoked; exit 4 on failure
  *  - VEX file/store parses (fail-closed)
  *  - --vuln: OSV-style records matched by package name and version
@@ -863,6 +864,7 @@ int cmd_check(int argc, char **argv) {
     const char *sbom = "sbom.cdx.json";
     const char *binary = NULL, *vex = NULL, *kev = NULL, *vuln = NULL, *sarif = NULL;
     const char *signature = NULL, *pub = NULL, *pqpub = NULL;
+    const char *lmspub = NULL, *xmsspub = NULL;
     const char *policy_arg = NULL;
     static cra_policy_t policy;
     int policy_loaded = 0;
@@ -895,13 +897,16 @@ int cmd_check(int argc, char **argv) {
         else if (strcmp(a, "--signature") == 0) dst = &signature;
         else if (strcmp(a, "--pub") == 0) dst = &pub;
         else if (strcmp(a, "--pq-pub") == 0) dst = &pqpub;
+        else if (strcmp(a, "--lms-pub") == 0) dst = &lmspub;
+        else if (strcmp(a, "--xmss-pub") == 0) dst = &xmsspub;
         else if (strcmp(a, "--policy") == 0) dst = &policy_arg;
         else if (strcmp(a, "--strict") == 0) { strict = 1; continue; }
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit check [--sbom FILE] [--binary FILE] [--vex FILE] "
                    "[--vuln OSV.json] [--kev FILE]\n"
                    "                       [--signature FILE --pub FILE|KEYRING "
-                   "[--pq-pub FILE] [--min-signatures N]]\n"
+                   "[--pq-pub FILE] [--lms-pub FILE] [--xmss-pub FILE]\n"
+                   "                       [--min-signatures N]]\n"
                    "                       [--policy FILE] [--sarif OUT.sarif] [--strict]\n");
             return 0;
         } else if (a[0] != '-') {
@@ -918,8 +923,9 @@ int cmd_check(int argc, char **argv) {
         *dst = argv[++i];
     }
 
-    if ((signature && !pub && !pqpub) || (!signature && (pub || pqpub))) {
-        fprintf(stderr, "check: --signature requires --pub and/or --pq-pub, and vice versa\n");
+    int has_pub = (pub != NULL || pqpub != NULL || lmspub != NULL || xmsspub != NULL);
+    if ((signature && !has_pub) || (!signature && has_pub)) {
+        fprintf(stderr, "check: --signature requires --pub/--pq-pub/--lms-pub/--xmss-pub, and vice versa\n");
         return CRA_EXIT_USAGE;
     }
     /* Auto-discover offline vulnerability data from the project directory. */
@@ -958,7 +964,7 @@ int cmd_check(int argc, char **argv) {
                        (policy.has_min_signatures && policy.min_signatures > 1);
         if (need_sig && !signature) {
             sf_fail("CRA-POLICY", "check: FAIL — policy %s requires a signature "
-                    "(--signature with --pub/--pq-pub)\n", policy_name);
+                    "(--signature with --pub/--pq-pub/--lms-pub/--xmss-pub)\n", policy_name);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (policy.has_min_signatures && policy.min_signatures > min_sigs)
@@ -990,9 +996,11 @@ int cmd_check(int argc, char **argv) {
     int sig_verified = 0;
     char sig_keyid[17] = "";
     if (signature) {
-        int sig_valid = 0;
-        int vrc = cra_sig_verify_bytes_ex(signature, pub, pqpub, (const uint8_t *)json, sbom_len,
-                                          min_sigs, sig_keyid, sizeof sig_keyid, &sig_valid);
+        int sig_valid = 0, ve = 0, vp = 0, vl = 0, vx = 0;
+        int vrc = cra_sig_verify_bytes_ex2(signature, pub, pqpub, lmspub, xmsspub,
+                                           (const uint8_t *)json, sbom_len,
+                                           min_sigs, sig_keyid, sizeof sig_keyid,
+                                           &sig_valid, &ve, &vp, &vl, &vx);
         if (vrc != 0) {
             if (vrc == -2)
                 sf_fail("CRA-SIGNATURE", "check: FAIL — signature on %s was made only by a "
@@ -1007,6 +1015,9 @@ int cmd_check(int argc, char **argv) {
         }
         sig_verified = 1;
         printf("check: signature verified (%d valid, key %s)\n", sig_valid, sig_keyid);
+        if (pqpub || lmspub || xmsspub)
+            printf("check: signature algorithms: ed25519=%d ml-dsa-65=%d hss-lms=%d xmss=%d\n",
+                   ve, vp, vl, vx);
     }
     if (!json_valid(json)) {
         sf_fail("CRA-SBOM", "check: FAIL — SBOM %s is not valid JSON\n", sbom);

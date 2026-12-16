@@ -12,13 +12,14 @@
 | Threat | Example | Control |
 |---|---|---|
 | Spoofing (artifact) | Attacker substitutes `firmware.map` or binary | `check --binary` binds the SBOM root SHA-256/512 to the binary; stale SBOM rejected |
-| Tampering (evidence in transit) | SBOM modified after release | Ed25519 detached signatures and DSSE envelopes (Ed25519 and/or ML-DSA-65 per signature); `verify` and `check` reject any modification; threshold policies via `--min-signatures` |
+| Tampering (evidence in transit) | SBOM modified after release | Ed25519 detached signatures and DSSE envelopes (Ed25519, ML-DSA-65, HSS/LMS and/or XMSS per signature); `verify` and `check` reject any modification; threshold policies via `--min-signatures` and `.crakit/policy.toml` |
 | Repudiation | Maintainer denies triage decision | Append-only `.crakit/vex.jsonl` entries with CVE, verdict, justification, component, date |
 | Information disclosure | SBOM reveals vulnerabilities | No publication by default; SBOMs are shared only with customers or authorities |
 | Denial of service (parser) | Malformed or oversized map/log/JSON | Streaming parsers, 64–256 MB input caps, component/node/depth limits, fuzz testing |
 | Elevation of privilege (tool) | Crafted input causes memory corruption | No `exec`, bounded buffers, ASan/UBSan and libFuzzer in CI |
-| Supply chain (tool itself) | Compromised dependency | Zero runtime dependencies; vendored Monocypher 4.0.2 and PQClean ML-DSA-65 (CC0) pinned; schema validation, reproducibility check, self-SBOM and build provenance on release |
+| Supply chain (tool itself) | Compromised dependency | Zero runtime dependencies; vendored Monocypher 4.0.2, PQClean ML-DSA-65 (CC0), Cisco hash-sigs (BSD-3-Clause) and XMSS reference implementation (CC0) pinned; schema validation, reproducibility check, self-SBOM and build provenance on release |
 | Key compromise | Signing key disclosed | Key file permissions `0600`; optional passphrase encryption (Argon2id + XChaCha20-Poly1305); keyring revocation via `revoked.txt` or DSSE-signed `revoked.json.dsse.json`; warning to use HSM/KMS in production |
+| Stateful signing key reuse | Backups rolled back, keys cloned, or concurrent signers reuse an HSS/LMS or XMSS index | Exclusive advisory `flock` on `<keyfile>.lock` held across load/sign/persist; updated state written atomically (fsync + rename + directory fsync) before output is written; fixed capacities (1024 HSS/LMS, 1023 XMSS); deployment warning to protect and back up state consistently |
 
 ## 4.3 Secure coding rules (C11)
 
@@ -27,17 +28,18 @@
 - Parsers enforce size caps and fixed limits; recursive JSON parsing is depth-limited.
 - ELF and map inputs are read without executing or mapping executable memory.
 - Private keys are written with mode `0600`; key material buffers are wiped before release.
-- Signature verification uses strict checks: canonical encodings, `S < L`, constant-time comparison; ML-DSA-65 is verified by vendored PQClean (no in-tree post-quantum arithmetic).
+- Signature verification uses strict checks: canonical encodings, `S < L`, constant-time comparison; ML-DSA-65 is verified by vendored PQClean, HSS/LMS by vendored hash-sigs and XMSS by the vendored XMSS reference implementation (no in-tree post-quantum or hash-based signature arithmetic).
 - Fuzz targets: linker map parser, vulnerability matcher and signature/DSSE parser, each run for 60 seconds per CI run on a seed corpus (300 seconds nightly).
 
 ## 4.4 Key management
 
-- `keygen` reads random bytes from `/dev/urandom`, derives an Ed25519 key pair (and optional ML-DSA-65 key pair with `--pq-out/--pq-pub`), and writes private keys (`0600`) and public keys (`0644`).
+- `keygen` reads random bytes from `/dev/urandom`, derives an Ed25519 key pair (and optional ML-DSA-65 key pair with `--pq-out/--pq-pub`, HSS/LMS key pair with `--lms-out/--lms-pub`, XMSS key pair with `--xmss-out/--xmss-pub`), and writes private keys (`0600`) and public keys (`0644`).
 - Key identifier: `keyid = SHA-256(public key)[0:8]`, 16 hex characters.
-- Private key encryption: `keygen --passphrase-file FILE` encrypts Ed25519 and ML-DSA-65 private keys with Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305. Loading reads the passphrase from `CRA_KIT_PASSPHRASE_FILE` or `CRA_KIT_PASSPHRASE`; missing or wrong passphrases fail closed.
-- Rotation: pass a directory of PEM public keys to `verify --pub` or `check --pub`; every PEM key is tried and the matching keyid is reported. ML-DSA-65 public keys are supplied with `--pq-pub`.
-- Revocation: a keyring directory may contain legacy `revoked.txt`, or a DSSE-signed `revoked.json.dsse.json` verified with `revocation.pub.pem` (fail-closed if invalid). A signature that verifies only under a revoked key fails with exit code `4`.
-- Threshold: `--min-signatures N` requires N distinct valid non-revoked signatures in a DSSE envelope (e.g. `--min-signatures 2` with Ed25519 and ML-DSA-65 public keys for dual verification).
+- Private key encryption: `keygen --passphrase-file FILE` encrypts Ed25519, ML-DSA-65, HSS/LMS and XMSS private keys with Argon2id (16 MiB, 3 passes) and XChaCha20-Poly1305. Loading reads the passphrase from `CRA_KIT_PASSPHRASE_FILE` or `CRA_KIT_PASSPHRASE`; missing or wrong passphrases fail closed.
+- Stateful keys: HSS/LMS (HSS L=2, LMS_SHA256_M32_H5, LMOTS_SHA256_N32_W8; 1024 signatures) and XMSS (`XMSS-SHA2_10_256`; 1023 usable signatures). Signing loads the key under an exclusive advisory lock on `<keyfile>.lock`, advances the index, and atomically rewrites the private key (temporary file, `0600`, fsync, rename, directory fsync) before emitting output; persistence failure aborts. Keys must not be cloned or restored from stale backups, and the lock file is left in place to avoid unlink/inode races. Capacity exhaustion fails closed. Unencrypted XMSS private blobs are raw key material; use `--passphrase-file` or protected storage.
+- Rotation: pass a directory of PEM public keys to `verify --pub` or `check --pub`; every PEM key is tried and the matching keyid is reported. ML-DSA-65, HSS/LMS and XMSS public keys are supplied with `--pq-pub`, `--lms-pub` and `--xmss-pub`.
+- Revocation: a keyring directory may contain legacy `revoked.txt`, or a DSSE-signed `revoked.json.dsse.json` verified with `revocation.pub.pem` (fail-closed if invalid). Revocation keyids apply to all signature algorithms. A signature that verifies only under a revoked key fails with exit code `4`.
+- Threshold: `--min-signatures N` requires N distinct valid non-revoked signatures in a DSSE envelope (e.g. `--min-signatures 2` with Ed25519 and ML-DSA-65 public keys for dual verification, or a policy `min_signatures` value).
 - Private keys are unencrypted unless `--passphrase-file` is used; production deployments should use an HSM/KMS or encrypted storage.
 
 ## 4.5 Operational security
@@ -48,7 +50,7 @@
 
 ## 4.6 Assurance
 
-- Cryptography is delegated to vendored Monocypher for Ed25519/AEAD/Argon2 and vendored PQClean for ML-DSA-65; SHA-256/512 are implemented in-tree and covered by known-answer vectors.
-- Test coverage includes RFC 8032 vectors, an ML-DSA-65 known-answer vector generated with an independent implementation, tamper vectors, OpenSSL interoperability, encrypted keys, threshold and revocation policies, exit-code behavior and deterministic output.
+- Cryptography is delegated to vendored Monocypher for Ed25519/AEAD/Argon2, vendored PQClean for ML-DSA-65, vendored Cisco hash-sigs for HSS/LMS, and the vendored XMSS reference implementation for XMSS; SHA-256/512 are implemented in-tree and covered by known-answer vectors.
+- Test coverage includes RFC 8032 vectors, an ML-DSA-65 known-answer vector generated with an independent implementation, stateful HSS/LMS and XMSS roundtrip/tamper/state tests with an XMSS known-answer vector, tamper vectors, OpenSSL interoperability, encrypted keys, threshold and revocation policies, policy rules, package ownership/Yocto import, dedicated map parsers, exit-code behavior and deterministic output.
 - ASan/UBSan runs the full test suite; CodeQL runs on pushes and pull requests; release builds are static, stripped and smoke-tested per architecture.
 - See `docs/08-ASSURANCE.md` for details. CRA mapping is in `docs/07-COMPLIANCE-MATRIX.md`.

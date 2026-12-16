@@ -36,16 +36,17 @@ Package-manifest scanners miss what the linker actually pulled into `firmware.el
 ### Implemented
 
 - `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff`.
-- Inputs: ELF artifact, GNU ld/LLD linker map, `compile_commands.json`, build log.
-- Outputs: CycloneDX 1.6 JSON (`--cdx`), SPDX 2.3 JSON (`--spdx`), detached Ed25519 signature (`.sig`), DSSE envelope (`.dsse.json`), CycloneDX VEX export, CBOM, Technical File templates.
-- Vulnerability evaluation: VEX triage store, CISA KEV snapshot content and staleness, OSV-style offline records with package + version/range matching (`--vuln`).
-- CI gate: signature verification, SBOM-to-binary hash binding, age checks, KEV/VEX evaluation, explicit `--strict`.
+- Inputs: ELF artifact (Build-ID and dynamic/producer metadata), GNU ld/LLD and dedicated ARM armlink/Keil and IAR ILINK linker maps, `compile_commands.json`, build log, dpkg/apk sysroot databases, rpm manifests and Yocto SPDX JSON.
+- Outputs: CycloneDX 1.6 JSON (`--cdx`), SPDX 2.3 JSON (`--spdx`), detached Ed25519 signature (`.sig`), DSSE envelope (`.dsse.json`), CycloneDX VEX export, CBOM, Technical File templates, SARIF 2.1.0.
+- Signing: Ed25519, optional ML-DSA-65, optional stateful HSS/LMS and XMSS, encrypted private keys, threshold verification and signed revocation lists.
+- Vulnerability evaluation: VEX triage store, OpenVEX and CycloneDX VEX input, CISA KEV snapshot content and staleness, OSV-style offline records with ecosystem/package/version-range matching (`--vuln`), KEV resolution through OSV records.
+- CI gate: signature verification, SBOM-to-binary hash binding, age checks, KEV/VEX evaluation, explicit `--strict`, and optional declarative policy rules (`.crakit/policy.toml`).
 
 ### Future work
 
-- Dedicated Keil/IAR linker map parsers; dpkg/rpm/apk ownership enrichment; Yocto SPDX import.
-- Optional dual signatures (Ed25519 + ML-DSA-65).
-- Policy/rule engine, CVE database refresh tooling.
+- Algorithm-specific policy constraints (for example requiring ML-DSA-65 or HSS-LMS/XMSS explicitly).
+- Offline CVE database refresh/snapshot tooling.
+- Longer fuzzing campaigns beyond nightly runs.
 
 ### Out of scope
 
@@ -53,9 +54,9 @@ Package-manifest scanners miss what the linker actually pulled into `firmware.el
 
 ## 6. Acceptance criteria
 
-- Builds are reproducible and deterministic: identical inputs produce byte-identical SBOM, SPDX and DSSE outputs.
-- Offline `verify` succeeds with a public key only; any tampering fails with exit code 4.
-- `check` exits non-zero when a vulnerability is matched and not cleared by VEX, when the signature is invalid or revoked, or when the SBOM is stale or inconsistent with the binary.
+- Builds are reproducible and deterministic: identical inputs produce byte-identical SBOM and SPDX outputs; Ed25519-only DSSE output is deterministic (ML-DSA-65 uses hedged signing, and HSS/LMS and XMSS signatures advance stateful keys and are randomized).
+- Offline `verify` succeeds with public key material only; any tampering fails with exit code 4.
+- `check` exits non-zero when a vulnerability is matched and not cleared by VEX, when the signature is invalid or revoked, when a policy rule fails, or when the SBOM is stale or inconsistent with the binary.
 - Signed and unsigned workflows interoperate with OpenSSL for Ed25519 keys and signatures.
 - Static release artifacts are produced for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu.
 
@@ -63,8 +64,9 @@ Package-manifest scanners miss what the linker actually pulled into `firmware.el
 
 | Risk | Mitigation |
 |---|---|
-| Linker map format differences | GNU ld and LLD map parsing with fixtures and fuzzing; unsupported maps fail closed |
-| Offline vulnerability data staleness | Snapshot age checked (warning, or failure with `--strict`); OSV-style file is user-supplied |
+| Linker map format differences | Native GNU ld/LLD, ARM armlink/Keil and IAR parsers with fixtures and fuzzing, plus generic fallback; unsupported maps fail closed |
+| Offline vulnerability data staleness | Snapshot age checked (warning, failure with `--strict`, or a policy `max_kev_age_days` limit); OSV-style file is user-supplied |
 | Parser memory safety | Bounded streaming parsers, node/depth limits, ASan/UBSan and libFuzzer in CI |
 | False confidence | `check` never claims clean when evidence is missing; skipped checks are named explicitly |
-| Cryptographic implementation risk | Ed25519 delegated to vendored Monocypher; hashes pinned by known-answer tests; tamper vectors in tests |
+| Cryptographic implementation risk | Signatures delegated to vendored Monocypher, PQClean ML-DSA-65, Cisco hash-sigs and the XMSS reference implementation; hashes pinned by known-answer tests; tamper vectors in tests |
+| Stateful signing key reuse | HSS/LMS and XMSS private keys are updated atomically under an exclusive advisory lock; keys have fixed signature capacities and must be backed up with state |
