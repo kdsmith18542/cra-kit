@@ -21,11 +21,11 @@ jobs:
           - name: aarch64-linux-gnu
             cc: aarch64-linux-gnu-gcc
             runner: "qemu-aarch64"
-            packages: "file gcc-aarch64-linux-gnu qemu-user python3 python3-venv"
+            packages: "file gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user python3 python3-venv"
           - name: riscv64-linux-gnu
             cc: riscv64-linux-gnu-gcc
             runner: "qemu-riscv64"
-            packages: "file gcc-riscv64-linux-gnu qemu-user python3 python3-venv"
+            packages: "file gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user python3 python3-venv"
     steps:
       - uses: actions/checkout@v4
       - name: deps
