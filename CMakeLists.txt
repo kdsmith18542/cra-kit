@@ -5,9 +5,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Hardening (GCC/Clang)
-add_compile_options(-Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong)
-add_link_options(-Wl,-z,RelRO,-z,Now,-z,noexecstack)
+# Hardening (GCC/Clang) — lowercase relro/now required by GNU ld
+add_compile_options(-Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE)
+add_link_options(-Wl,-z,relro,-z,now,-z,noexecstack -pie)
 
 set(SOURCES
   src/main.c
