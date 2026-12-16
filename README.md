@@ -8,12 +8,18 @@ Status: **M4 (Ed25519 sign/verify + KEV matching)** — build-truth SBOM
 (GNU/LLD map parsing, ccdb + build-log ingest, deterministic CycloneDX
 1.6, SHA-256/512, vendored-identity purls), VEX store + CycloneDX VEX
 export, CBOM crypto token scan, docs templates, `keygen` (Ed25519
-PKCS#8/SPKI PEM), `sbom --key` detached signatures, offline `verify`,
-`check` with signature verification and KEV-content matching against
-VEX triage (uncleared KEV match fails closed, exit 2). No external
-runtime dependencies; Ed25519 is vendored from Monocypher (audited
-upstream, BSD-2-Clause/CC0-1.0), SHA-2 in-tree — see
-`docs/08-ASSURANCE.md`.
+PKCS#8/SPKI PEM), `sbom --key` detached + DSSE signatures,
+`sbom --spdx` SPDX 2.3 JSON, offline `verify`, `check` with signature
+verification, KEV-content matching and OSV-style version-aware
+vulnerability matching (`--vuln`) against VEX triage (uncleared match
+fails closed, exit 2). No external runtime dependencies; Ed25519 is
+vendored from Monocypher (audited upstream, BSD-2-Clause/CC0-1.0),
+SHA-2 in-tree — see `docs/08-ASSURANCE.md`.
+
+Release artifacts: static builds for x86_64-linux-musl,
+aarch64-linux-gnu and riscv64-linux-gnu (qemu-user smoke-tested,
+provenance-attested). Fuzz targets for map parser and vuln matcher run
+under clang libFuzzer in CI.
 
 ## Quick start
 
@@ -47,7 +53,7 @@ cmake --build build
 
 ## License
 
-Apache-2.0 — see `LICENSE`. Rationale in README below.
+Apache-2.0 — see `LICENSE`.
 
 ### Why not GPL-3 for this tool?
 

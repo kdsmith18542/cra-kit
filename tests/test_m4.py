@@ -44,6 +44,12 @@ with tempfile.TemporaryDirectory() as td:
 
     # wrong key -> fail closed exit 4
     run(["verify", "sbom.cdx.json", "--pub", "p2.pem"], td, 4)
+    # keyring directory (key rotation): old + current pubkeys, verification succeeds
+    os.mkdir(os.path.join(td, "keys"))
+    shutil.copy(os.path.join(td, "pub.pem"), os.path.join(td, "keys", "current.pem"))
+    shutil.copy(os.path.join(td, "p2.pem"), os.path.join(td, "keys", "old.pem"))
+    r = run(["verify", "sbom.cdx.json", "--pub", "keys"], td, 0)
+    assert keyid in r.stdout, r.stdout
     # tampered payload -> exit 4
     data = pathlib.Path(td, "sbom.cdx.json").read_bytes()
     pathlib.Path(td, "sbom.cdx.json").write_bytes(data + b" ")
