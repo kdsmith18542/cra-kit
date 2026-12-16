@@ -1,70 +1,70 @@
-# cra-kit — CRA Sidecar for Small C Firmware Teams
-Version: 0.1.0-draft | Date: 2026-12-16 | Status: DRAFT for review
-Owner: TBD | Classification: Public
+# 01 — Product Requirements
 
-## 1. Executive summary
+## 1. Summary
 
-`cra-kit` is a single-binary, offline-first compliance sidecar for teams shipping C firmware on MCU / Linux / RISC-V. It answers one question a market-surveillance authority or enterprise customer will ask from Dec 2027 onward:
+`cra-kit` is a single-binary, offline-first compliance sidecar for teams shipping C firmware on MCU, Linux and RISC-V. It answers, for a given firmware artifact:
 
-> For firmware version X, what is inside, is it vulnerable, is it exploitable here, and can you prove it?
+> What is inside it, which vulnerabilities affect it, was triage recorded, and can the result be verified offline?
 
-Existing tools (syft, cdxgen, grype) scan package manifests. They miss what the linker actually pulled into `firmware.elf` from static archives, vendored headers, picolibc/newlib, and compiler CRTs — precisely the case for bare-metal C. `cra-kit` builds its SBOM from build truth: `compile_commands.json` + `build.log` + linker map + ELF, then adds VEX triage, CBOM crypto inventory, and Technical File docs.
+Package-manifest scanners miss what the linker actually pulled into `firmware.elf` from static archives, vendored sources, picolibc/newlib and compiler runtime objects. `cra-kit` derives its SBOM from build artifacts (`compile_commands.json`, linker map, build log, ELF) and adds VEX triage, CBOM inventory, SBOM diffing and Technical File templates.
 
-Non-goals for v1.0: cloud SaaS, network scanner, auto-fixer, legal advice.
+## 2. Regulatory context
 
-## 2. Problem validation (Dec 2026)
+- EU Cyber Resilience Act (Regulation (EU) 2024/2847): vulnerability and incident reporting obligations apply from 11 September 2026; the SBOM requirement (Annex I, Part II, Article 13) applies from 11 December 2027.
+- Small and medium manufacturers frequently lack dedicated compliance tooling and documentation templates; lightweight, Git-friendly, offline tools are preferred.
+- Offline CVE noise exceeds actionable findings without structured VEX triage and an inventory tying component, version and release together.
 
-- CRA Art.14 reporting (actively exploited + severe incidents) applies since 11 Sept 2026. SBOM duty (Annex I Part II) enforces from 11 Dec 2027.
-- OCCTET 2025-2026 SME/FOSS survey: 0 respondents had done a CRA self-assessment. Blockers: unclear requirements, no SME-scale tooling, no staff, no docs templates. Explicit request: lightweight, Git-friendly, open-source/low-cost: SBOM generator + CVE dashboard + doc builder.
-- Field pain: CVE noise >> reachable CVEs. Without VEX + inventory (serial → version → SBOM), 24h/72h notifications are guesses.
-- Toolchain pain (RISC-V 2026): missing clang runtimes, newlib-nano `sscanf` gaps, `-fdelete-null-pointer-checks` miscompile at addr 0, no `libtsan` for cross, no WASI-SDK rv64 host, commercial runtimes (Atym) ship no rv64 binaries. A C tool must work cross without assuming host==target.
-
-## 3. Users & jobs
+## 3. Users and jobs
 
 | Persona | Job | Success metric |
 |---|---|---|
-| Solo firmware dev / 2-5 person SME | Ship EU-compliant release in <1 day extra work | `cra-kit check` passes in CI in <60s |
-| PSIRT / maintainer | Triage 200 CVEs to 5 reachable in <1h | VEX file + audit log |
-| Customer / authority | Verify release independently offline | `verify` with pubkey, no network |
+| Firmware developer / small team | Produce an EU-compliant release with minimal extra work | `cra-kit check` completes in CI in under 60 s |
+| Maintainer / PSIRT | Triage many CVEs down to actionable items | VEX store plus reproducible evidence |
+| Customer / market-surveillance authority | Independently verify a release offline | `verify` with a public key, no network |
 
 ## 4. Product principles
 
-1. Offline by default. No egress. `--offline` is the default; network is opt-in for CVE DB refresh.
-2. Build truth > manifest guess. If it wasn't linked, it's not in the SBOM.
-3. Single static binary. <3 MB, musl, runs on x86_64/arm64/riscv64 host.
-4. Machine-readable first. CycloneDX 1.6 JSON (CISA-2026 fields), VEX, CBOM; Markdown/PDF for humans.
-5. Crypto-agile from day 1 (see 05-PQC-ASSESSMENT.md).
+1. Offline by default; no network egress.
+2. Build truth over manifest guesses: components not linked into the artifact are not reported.
+3. Single static binary with no runtime dependencies, running on x86_64, aarch64 and riscv64.
+4. Machine-readable outputs first: CycloneDX 1.6, SPDX 2.3, CycloneDX VEX, CBOM, DSSE.
+5. Fail closed: missing evidence is reported as `skip` or `fail`, never `clean`.
+6. Crypto agility and honest quantum-risk classification.
 
 ## 5. Scope
 
-### v1.0 MVP (6-8 weeks)
-- `init`, `sbom`, `vex`, `check`, `verify`, `docs`
-- Inputs: ELF + `.map` (GNU ld + lld), `compile_commands.json`, `build.log`
-- Outputs: `sbom.cdx.json`, `vex.json`, `cbom.json`, `technical-file/`
-- Signing: Ed25519 detached + DSSE, SHA-256/512
-- CI gate: fail on reachable critical without VEX
+### Implemented
 
-### v1.1 (post-MVP)
-- Keil/IAR map parsers, `dpkg/rpm/apk` ownership, Yocto SPDX import
-- `diff` vendor vs independent (SWFT pattern), `publish` queue
-- Dual-signature (Ed25519 + ML-DSA-65) opt-in
+- `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff`.
+- Inputs: ELF artifact, GNU ld/LLD linker map, `compile_commands.json`, build log.
+- Outputs: CycloneDX 1.6 JSON (`--cdx`), SPDX 2.3 JSON (`--spdx`), detached Ed25519 signature (`.sig`), DSSE envelope (`.dsse.json`), CycloneDX VEX export, CBOM, Technical File templates.
+- Vulnerability evaluation: VEX triage store, CISA KEV snapshot content and staleness, OSV-style offline records with package + version/range matching (`--vuln`).
+- CI gate: signature verification, SBOM-to-binary hash binding, age checks, KEV/VEX evaluation, explicit `--strict`.
 
-### Out of scope v1.0
-- Auto-patching, network vulnerability scanning, hosted dashboard, keyless Sigstore.
+### Future work
+
+- Keil/IAR linker map parsers; dpkg/rpm/apk ownership enrichment; Yocto SPDX import.
+- Optional dual signatures (Ed25519 + ML-DSA-65).
+- Policy/rule engine, CVE database refresh tooling.
+
+### Out of scope
+
+- Auto-patching, network vulnerability scanning, hosted dashboards, legal advice.
 
 ## 6. Acceptance criteria
 
-- Two clean builds of same firmware → identical component hashes.
-- `syft` misses vendored `mavlink_c_library_v2` case: `cra-kit` finds it via depfile/map.
-- Offline `verify` succeeds with pubkey only; tampered SBOM fails.
-- Full run on 50kLOC firmware: <60s on laptop, <50 MB RAM.
-- All outputs validate: `cyclonedx validate` + `pyspdxtools`.
+- Builds are reproducible and deterministic: identical inputs produce byte-identical SBOM, SPDX and DSSE outputs.
+- Offline `verify` succeeds with a public key only; any tampering fails with exit code 4.
+- `check` exits non-zero when a vulnerability is matched and not cleared by VEX, when the signature is invalid or revoked, or when the SBOM is stale or inconsistent with the binary.
+- Signed and unsigned workflows interoperate with OpenSSL for Ed25519 keys and signatures.
+- Static release artifacts are produced for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu.
 
-## 7. Risks
+## 7. Risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
-| Linker map diversity | Start GNU/lld only, pluggable parser trait |
-| CVE DB staleness offline | Bundle KEV snapshot + date-stamped warning; `refresh` explicit |
-| Dev overload (crypto, parsers) | Reuse: sqlite amalgamation, mongoose only for `ui`, libtomcrypt / OpenSSL provider for ML-DSA verify |
-| False confidence | Never report `clean`; missing tool = `skip`, failed tool = `fail` with reason |
+| Linker map format differences | GNU ld and LLD map parsing with fixtures and fuzzing; unsupported maps fail closed |
+| Offline vulnerability data staleness | Snapshot age checked (warning, or failure with `--strict`); OSV-style file is user-supplied |
+| Parser memory safety | Bounded streaming parsers, node/depth limits, ASan/UBSan and libFuzzer in CI |
+| False confidence | `check` never claims clean when evidence is missing; skipped checks are named explicitly |
+| Cryptographic implementation risk | Ed25519 delegated to vendored Monocypher; hashes pinned by known-answer tests; tamper vectors in tests |

@@ -1,69 +1,38 @@
-# 06 — Plan: Milestones, Tasks, Risks
+# 06 — Roadmap and Quality Gates
 
-## Milestone M0 — Spec freeze (Week 0-1) [done]
-- [x] PRD, Arch, Functional, Security, PQC assessment
-- [ ] Review: threat model + PQC verdict sign-off
-- [ ] Decide: license (Apache-2.0 recommended for CRA steward clarity), repo, CI
+## Current state (v0.5)
 
-## M1 — Skeleton + parsers (Week 2-3) [done]
-- [x] CLI skeleton (`main.c`, `--help`, `--version`)
-- [x] `map_gnu.c`/`map_lld.c` + `elfread.c` (Build-ID) + JSON writer
-- [x] Tests: 3 maps (ARM-GCC, RISC-V LLD, x86 musl) + fuzz harness stub
-      (fixtures live in `tests/data/`; `.gitignore` carries an exception
-      so `*.map` no longer swallows them)
-- [x] Exit: `sbom --map --binary` emits valid CycloneDX
+Implemented and tested:
 
-## M2 — Build truth SBOM (Week 4-5) [done — merged PR #1, f956001]
-- [x] `ingest_cc` (compile_commands.json, link-trace pruning) +
-      `ingest_log` (build-log link tokens) + `normalize/graph`
-      (deterministic sort/dedup, archive-member + object hashing)
-- [x] purl gen for honestly-known vendored identity
-      (`vendor/<name>/<version>/`); unknown stays NOASSERTION, no purl
-- [x] SHA-256/512 (in-tree FIPS 180-4, zero new deps; binary +
-      component bytes, Build-ID as property, never as a hash)
-- [x] `check` structural CI gate (CycloneDX validity, bom-ref
-      uniqueness, hash format, SBOM↔binary hash binding, staleness;
-      exit 0/2/3/4; never prints `clean`, CVE reachability = skip)
-- [ ] `dpkg` owner lookup (optional, deferred)
-- [x] `verify` + `keygen` — landed in M4: Ed25519 via vendored Monocypher,
-      PKCS#8/SPKI PEM, detached signatures
-- [x] Tests: vendored-lib case (mavlink), GC-sections pruning,
-      repro output (identical bytes), check exit codes, ASan/UBSan
-- [x] Exit: `check` passes on self-build (structural gate; see
-      `tests/test_m2.py`)
+- `init`: working skeleton and config.
+- `keygen`: Ed25519 key pair as PKCS#8/SPKI PEM.
+- `sbom`: build-truth SBOM from linker map, `compile_commands.json`, build log and ELF; deterministic CycloneDX 1.6 and SPDX 2.3 output; detached and DSSE signatures.
+- `sign`: sign any file with Ed25519 (detached + DSSE).
+- `verify`: offline verification of detached or DSSE signatures; keyring directories with `revoked.txt`.
+- `vex`: append-only triage store (`.crakit/vex.jsonl`), deterministic CycloneDX VEX export.
+- `check`: structural SBOM verification, binary hash binding, signature verification, VEX triage, CISA KEV snapshot age/content evaluation, OSV-style version-aware matching (`--vuln`).
+- `cbom`: crypto token scan with quantum-security levels.
+- `docs`: Technical File templates.
+- `diff`: component-level comparison of two CycloneDX SBOMs.
 
-## M3 — VEX + CBOM + docs (Week 6) [YOU ARE HERE — slice landed]
-- [x] `vex add/list/export` — append-only JSONL store
-      (`.crakit/vex.jsonl`) instead of docs/03's SQLite `vex.db`:
-      zero-deps/static-binary constraint; diff-able, audit-friendly.
-      CycloneDX VEX export, deterministic ordering, malformed store
-      fails closed, `not_affected` requires justification+component
-- [x] `cbom` token scan + quantum levels (docs/05: Shor=0,
-      Grover-weakened=1, classical-OK=2, PQC=3; evidence of
-      presence only, labelled as such)
-- [x] `docs` templates (Technical File index, product description,
-      STRIDE risk checklist, SBOM reference, support-period from
-      `.crakit/config.toml`, RFC 9116 security.txt, update procedure,
-      PQC statement; TODO placeholders, no overwrite without --force)
-- [x] KEV snapshot staleness in `check --kev` (>30d warn, --strict
-      fail; CISA dateReleased or {"date":...}; no network fetch —
-      snapshot supplied by user, bundling deferred)
-- [x] `check --strict` consumes `.crakit/vex.jsonl` store
-- [x] Exit: self-scan fast; offline sign/verify working (Ed25519);
-      KEV content matching + VEX clearing in `check`
+## Quality gates
 
-## M4 — Hardening + release (Week 7-8) [done — v1.0-rc2]
-- [x] CodeQL, ASan/UBSan, relro/now/PIE, self-SBOM script, provenance CI
-- [x] musl static build in CI (x86_64; arm64/riscv64 host builds post-1.0)
-- [x] Ed25519 sign/verify via vendored Monocypher (audited upstream,
-      BSD-2-Clause/CC0-1.0) — no external audit gate
-- [ ] Fuzz 1M iters + cross-arch release artifacts (post-1.0)
+- Unit and integration tests: 13 ctest targets (Graph, Ed25519 RFC 8032 vectors, SBOM, VEX, CBOM, DSSE, SPDX, OSV matching, revocation, diff).
+- Sanitizers: full suite under ASan and UBSan.
+- Static analysis: CodeQL on every push and pull request.
+- Fuzzing: clang libFuzzer targets for the linker map parser and vulnerability matcher, 60 seconds per target per CI run with committed seed corpora.
+- Release: static x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu builds; qemu-user smoke test; per-target self-SBOM and self-CBOM; build provenance attestation; assets attached to the GitHub release on tags.
 
-## RACI / effort
-- 1 dev full-time: M1-M4 feasible. Add 0.5 for docs/templates.
-- External: 1 pilot SME (private beta in M3).
+## Roadmap
 
-## Success metrics (90 days post-1.0)
-- 5 pilot firmware teams, 3 with passing CI gate
-- 0 false `clean` reports (track skip/fail rate)
-- Median run <30s, verify interop with `cosign` + `cyclonedx validate`
+- Dual signatures (Ed25519 + ML-DSA-65) for post-quantum transition.
+- Keil/IAR linker map parsers; dpkg/rpm/apk ownership enrichment; Yocto SPDX import.
+- Optional policy rule engine for CI gates.
+- Extended or scheduled fuzzing campaigns.
+- Additional package-ecosystem handling for OSV records.
+
+## Success metrics
+
+- Zero false `clean` reports: skipped or missing evidence is always reported.
+- `check` on a typical firmware completes in under 60 seconds.
+- `verify` and `diff` operate fully offline and produce deterministic output.

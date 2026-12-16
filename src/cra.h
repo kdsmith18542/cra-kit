@@ -16,6 +16,8 @@ int cmd_sbom(int argc, char **argv);
 int cmd_vex(int argc, char **argv);
 int cmd_check(int argc, char **argv);
 int cmd_verify(int argc, char **argv);
+int cmd_sign(int argc, char **argv);
+int cmd_diff(int argc, char **argv);
 int cmd_keygen(int argc, char **argv);
 int cmd_docs(int argc, char **argv);
 int cmd_cbom(int argc, char **argv);
