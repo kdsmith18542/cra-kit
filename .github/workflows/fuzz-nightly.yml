@@ -1,0 +1,27 @@
+name: fuzz-nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch: {}
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: map
+            args: "tests/fuzz_map.c src/map_gnu.c"
+            corpus: "tests/corpus/map"
+          - name: vuln
+            args: "tests/fuzz_vuln.c src/vuln.c src/util.c"
+            corpus: "tests/corpus/vuln"
+    steps:
+      - uses: actions/checkout@v4
+      - name: install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: fuzz ${{ matrix.name }} (300s)
+        run: |
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -Isrc ${{ matrix.args }} -o /tmp/fuzz_${{ matrix.name }}
+          /tmp/fuzz_${{ matrix.name }} -max_total_time=300 -timeout=5 ${{ matrix.corpus }}

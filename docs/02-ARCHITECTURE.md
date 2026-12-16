@@ -24,8 +24,8 @@ No daemon, no network. Language: C11. Single executable.
 |---|---|---|
 | CLI | argument parsing and dispatch: `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff` | `main.c`, `cmd_*.c` |
 | Ingest | `compile_commands.json` parsing with link-trace pruning; build-log link tokens | `ingest_cc.c`, `ingest.h` |
-| Map parsers | GNU ld and LLD linker map parsing (bounded, streaming) | `map_gnu.c`, `map_lld.c`, `parsers.h` |
-| ELF reader | ELF header and `PT_NOTE`/`NT_GNU_BUILD_ID` extraction; no exec, read-only | `elfread.c` |
+| Map parsers | GNU ld and LLD map parsing (bounded, streaming); generic object/archive token scan for ARM armlink (Keil), IAR and similar maps | `map_gnu.c`, `map_lld.c`, `map_other.c`, `parsers.h` |
+| ELF reader | ELF32/ELF64 header and `PT_NOTE`/`NT_GNU_BUILD_ID` extraction, little- and big-endian; no exec, read-only | `elfread.c` |
 | Graph | component dedup, deterministic ordering, archive-member and object hashing, vendored identity purls | `graph.c`, `graph.h` |
 | Hash | SHA-256 and SHA-512 (FIPS 180-4) | `crypto.c`, `crypto.h` |
 | Keys / signatures | Ed25519 wrapper over vendored Monocypher; PKCS#8/SPKI PEM; base64; detached and DSSE signatures; keyring and revocation | `ed25519.c`, `keys.c` |

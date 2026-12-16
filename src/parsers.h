@@ -28,6 +28,9 @@ typedef struct {
  * out_n = deduped count. */
 int map_parse_gnu(const char *map_path, cra_component_t *out, size_t cap, size_t *out_n);
 int map_parse_lld(const char *map_path, cra_component_t *out, size_t cap, size_t *out_n);
+/* Fallback for non-GNU map formats (ARM armlink/Keil, IAR, etc.):
+ * scans for object/archive tokens. Used when map_parse_gnu finds none. */
+int map_parse_generic(const char *map_path, cra_component_t *out, size_t cap, size_t *out_n);
 
 /* Back-compat wrappers (count only) */
 int map_gnu_count_components(const char *map_path);

@@ -1,0 +1,13 @@
+*** PLACEMENT SUMMARY
+
+  A1  ro code  0x08000000   0xc0  startup.o [1]
+  A1  ro code  0x080000c0   0x10  main.o [2]
+  A1  ro code  0x080000d0   0x20  C:\IAR\lib\dl7M_tln.a(printf.o) [3]
+  A1  rw data  0x20000000   0x08  driver.o [4]
+
+*** MODULE SUMMARY
+
+    Module                              ro code  ro data  rw data
+    ------                              -------  -------  -------
+    startup.o                                 192        0        0
+    main.o                                     16        0        0
