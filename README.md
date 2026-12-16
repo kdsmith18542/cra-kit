@@ -4,13 +4,18 @@ Single-binary, offline-first compliance sidecar for small teams shipping C on MC
 
 > `firmware.elf + .map + build.log` → `sbom.cdx.json + vex.json + cbom.json + sigs`
 
-Status: **M2 (build-truth SBOM)** — GNU/LLD map parsing with GC-sections
-pruning, `compile_commands.json` + build-log ingest, deterministic
-CycloneDX 1.6 output (identical inputs → identical bytes), SHA-256/512
-binary + component hashing, vendored-identity purls (unknown identity
-stays `NOASSERTION`, never fabricated), and a structural `check` CI
-gate. Still stubbed, failing closed: `vex`, `verify`/signing, `docs`,
-`cbom` (M3). See `docs/06-PLAN.md`.
+Status: **M3 (VEX + CBOM + docs)** — M2 build-truth SBOM (GNU/LLD map
+parsing with GC-sections pruning, `compile_commands.json` + build-log
+ingest, deterministic CycloneDX 1.6, SHA-256/512 hashing,
+vendored-identity purls, unknown identity stays `NOASSERTION`) plus:
+`vex add/list/export` (append-only JSONL store at `.crakit/vex.jsonl`,
+CycloneDX VEX export, malformed store fails closed), `cbom` crypto
+token scan with quantum levels (evidence of presence, not proof of
+use/absence), `docs` Technical File skeleton (TODO templates, never
+fabricated claims, no overwrite without `--force`), and `check`
+consuming the VEX store + KEV snapshot staleness (>30d warn,
+`--strict` fail). Still stubbed, failing closed: `verify`/signing.
+See `docs/06-PLAN.md`.
 
 ## Quick start
 
@@ -21,7 +26,12 @@ cmake --build build
 ./build/cra-kit init
 ./build/cra-kit sbom --map build/firmware.map --ccdb build/compile_commands.json \
   --binary build/firmware.elf --cdx sbom.cdx.json
-./build/cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf
+./build/cra-kit vex add --cve CVE-2026-1234 --verdict not_affected \
+  --justification "code not in linked image" --component mavlink
+./build/cra-kit vex export --out vex.json
+./build/cra-kit cbom --project-root . --out cbom.json
+./build/cra-kit docs
+./build/cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf --strict
 # verify/signing not implemented yet (fails closed, exit 4)
 ```
 

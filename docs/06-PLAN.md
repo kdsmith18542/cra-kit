@@ -13,7 +13,7 @@
       so `*.map` no longer swallows them)
 - [x] Exit: `sbom --map --binary` emits valid CycloneDX
 
-## M2 — Build truth SBOM (Week 4-5) [YOU ARE HERE — slice landed]
+## M2 — Build truth SBOM (Week 4-5) [done — merged PR #1, f956001]
 - [x] `ingest_cc` (compile_commands.json, link-trace pruning) +
       `ingest_log` (build-log link tokens) + `normalize/graph`
       (deterministic sort/dedup, archive-member + object hashing)
@@ -32,11 +32,26 @@
 - [x] Exit: `check` passes on self-build (structural gate; see
       `tests/test_m2.py`)
 
-## M3 — VEX + CBOM + docs (Week 6)
-- `vex add/list/export`, `cbom` token scan + quantum levels
-- `docs` templates (Technical File, security.txt, support-period)
-- KEV snapshot bundling + staleness warning
-- Exit: demo on 50kLOC firmware <60s, offline verify by 3rd party
+## M3 — VEX + CBOM + docs (Week 6) [YOU ARE HERE — slice landed]
+- [x] `vex add/list/export` — append-only JSONL store
+      (`.crakit/vex.jsonl`) instead of docs/03's SQLite `vex.db`:
+      zero-deps/static-binary constraint; diff-able, audit-friendly.
+      CycloneDX VEX export, deterministic ordering, malformed store
+      fails closed, `not_affected` requires justification+component
+- [x] `cbom` token scan + quantum levels (docs/05: Shor=0,
+      Grover-weakened=1, classical-OK=2, PQC=3; evidence of
+      presence only, labelled as such)
+- [x] `docs` templates (Technical File index, product description,
+      STRIDE risk checklist, SBOM reference, support-period from
+      `.crakit/config.toml`, RFC 9116 security.txt, update procedure,
+      PQC statement; TODO placeholders, no overwrite without --force)
+- [x] KEV snapshot staleness in `check --kev` (>30d warn, --strict
+      fail; CISA dateReleased or {"date":...}; no network fetch —
+      snapshot supplied by user, bundling deferred)
+- [x] `check --strict` consumes `.crakit/vex.jsonl` store
+- [ ] Exit: demo on 50kLOC firmware <60s (self-scan: 36 files in
+      0.01s; 50kLOC demo not yet run), offline verify by 3rd party
+      (signing/verify still stubbed, fails closed)
 
 ## M4 — Hardening + release (Week 7-8)
 - Fuzz 1M iters, CodeQL, seccomp sandbox for policy engine (disabled by default)

@@ -11,9 +11,10 @@
  *    older than the binary
  *  - with --vex: the VEX file exists and is valid JSON
  *
- * What it does NOT verify yet (M3): reachable-CVE/KEV evaluation.
- * That is reported as an explicit skip, never as "clean".
- * --strict turns missing VEX/KEV evaluation into a failure.
+ * M3: VEX store discovery (.crakit/vex.jsonl) + KEV snapshot
+ * staleness (>30d warn, --strict fail). Reachable-CVE evaluation
+ * against KEV contents is still an explicit skip, never "clean".
+ * --strict fails when no VEX evidence exists at all.
  * --signature/--pub: signature verification is not implemented yet,
  * so check fails closed (exit 4) rather than waving it through.
  *
@@ -27,6 +28,7 @@
 #include <sys/stat.h>
 #include "cra.h"
 #include "crypto.h"
+#include "util.h"
 
 #define CHECK_CAP (64u * 1024u * 1024u)
 #define MAX_COMPONENTS 8192
@@ -247,7 +249,7 @@ static int validate_hashes(const char *json, int *out_count) {
 
 int cmd_check(int argc, char **argv) {
     const char *sbom = "sbom.cdx.json";
-    const char *binary = NULL, *vex = NULL;
+    const char *binary = NULL, *vex = NULL, *kev = NULL;
     const char *signature = NULL, *pub = NULL;
     int strict = 0;
     for (int i = 0; i < argc; i++) {
@@ -256,11 +258,12 @@ int cmd_check(int argc, char **argv) {
         if (strcmp(a, "--sbom") == 0) dst = &sbom;
         else if (strcmp(a, "--binary") == 0) dst = &binary;
         else if (strcmp(a, "--vex") == 0) dst = &vex;
+        else if (strcmp(a, "--kev") == 0) dst = &kev;
         else if (strcmp(a, "--signature") == 0) dst = &signature;
         else if (strcmp(a, "--pub") == 0) dst = &pub;
         else if (strcmp(a, "--strict") == 0) { strict = 1; continue; }
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
-            printf("usage: cra-kit check [--sbom FILE] [--binary FILE] [--vex FILE] [--strict]\n");
+            printf("usage: cra-kit check [--sbom FILE] [--binary FILE] [--vex FILE] [--kev FILE] [--strict]\n");
             return 0;
         } else if (a[0] != '-') {
             sbom = a; /* positional SBOM path */
@@ -376,22 +379,91 @@ int cmd_check(int argc, char **argv) {
         }
     }
 
+    /* VEX store discovery: .crakit/vex.jsonl counts as supplied VEX
+       evidence (validated line-by-line shape: each non-empty line must
+       be valid JSON with cve+verdict). Malformed store fails closed. */
+    int vex_from_store = 0;
+    if (!vex) {
+        size_t slen = 0;
+        char *store = cra_read_file(".crakit/vex.jsonl", CHECK_CAP, &slen);
+        if (store) {
+            int bad = 0, lines = 0;
+            char *save = NULL;
+            for (char *line = strtok_r(store, "\n", &save); line;
+                 line = strtok_r(NULL, "\n", &save)) {
+                while (*line == ' ' || *line == '\t' || *line == '\r') line++;
+                if (!*line) continue;
+                lines++;
+                if (!json_valid(line) || !strstr(line, "\"cve\"") ||
+                    !strstr(line, "\"verdict\"")) bad = 1;
+            }
+            free(store);
+            if (bad) {
+                printf("check: FAIL — VEX store .crakit/vex.jsonl is malformed "
+                       "(refusing to ignore triage evidence)\n");
+                free(json);
+                return CRA_EXIT_POLICY_FAIL;
+            }
+            if (lines > 0) { vex = ".crakit/vex.jsonl"; vex_from_store = 1; }
+        }
+    }
+
+    /* KEV snapshot staleness (docs/03): >30d warns, --strict fails.
+       Snapshot format: CISA KEV JSON (dateReleased) or {"date":...}.
+       No network fetch — snapshot is supplied/bundled by the user. */
+    long kev_age = -1;
+    if (kev) {
+        size_t klen = 0;
+        char *kjson = cra_read_file(kev, CHECK_CAP, &klen);
+        if (!kjson || !json_valid(kjson)) {
+            printf("check: FAIL — KEV snapshot %s missing or not valid JSON\n", kev);
+            free(kjson); free(json);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        char kdate[32] = "";
+        if (!cra_json_get_string(kjson, "dateReleased", kdate, sizeof(kdate)) &&
+            !cra_json_get_string(kjson, "date", kdate, sizeof(kdate))) {
+            printf("check: FAIL — KEV snapshot %s has no dateReleased/date; "
+                   "staleness cannot be assessed\n", kev);
+            free(kjson); free(json);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        kdate[10] = '\0';
+        char today[11]; cra_today(today);
+        kev_age = cra_days_between(kdate, today);
+        free(kjson);
+        if (kev_age < 0) {
+            printf("check: FAIL — KEV snapshot date %s unparseable\n", kdate);
+            free(json);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        if (kev_age > 30) {
+            printf("check: %s — KEV snapshot is %ld days old (>30d)%s\n",
+                   strict ? "FAIL (--strict)" : "WARN", kev_age,
+                   strict ? "" : "; refresh the snapshot");
+            if (strict) { free(json); return CRA_EXIT_POLICY_FAIL; }
+        }
+    }
+
     free(json);
 
     if (!vex) {
         if (strict) {
-            printf("check: FAIL (--strict) — no VEX supplied and reachable-CVE/KEV "
-                   "evaluation is not implemented yet (M3); refusing to call this clean\n");
+            printf("check: FAIL (--strict) — no VEX supplied (no --vex and no "
+                   ".crakit/vex.jsonl entries); refusing to call this clean\n");
             return CRA_EXIT_POLICY_FAIL;
         }
         printf("check: PASS (structural gate only: %d bom-refs, %d hashes validated%s) "
-               "— skip: vulnerability reachability not evaluated (no VEX/KEV yet, M3); "
+               "— skip: vulnerability reachability not evaluated (no VEX supplied); "
                "this is not a 'clean' verdict\n",
                nrefs, nhashes, binary ? ", binary hash bound" : "");
         return CRA_EXIT_PASS;
     }
-    printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s) "
-           "— skip: reachable-CVE evaluation not implemented yet (M3)\n",
-           nrefs, nhashes, binary ? ", binary hash bound" : "");
+    printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s%s%s) "
+           "— skip: reachable-CVE evaluation against KEV contents not implemented; "
+           "VEX presence is evidence of triage, not proof of no reachable CVE\n",
+           nrefs, nhashes, binary ? ", binary hash bound" : "",
+           vex_from_store ? ", VEX from .crakit/vex.jsonl" : "",
+           kev_age >= 0 ? ", KEV snapshot age checked" : "");
     return CRA_EXIT_PASS;
 }
