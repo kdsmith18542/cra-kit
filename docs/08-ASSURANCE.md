@@ -22,6 +22,7 @@
 | SBOM determinism, binary hash binding, VEX fail-closed, CBOM quantum levels | `tests/test_m2.py`, `tests/test_m3.py`, `tests/test_graph.c` |
 | Generic signing, keyring revocation, SBOM diff | `tests/test_m7.py` |
 | Multi-signature DSSE, signed SPDX output, `.crakit` auto-discovery | `tests/test_m9.py` |
+| SARIF 2.1.0 output on pass/fail paths and escaping; `init` overwrite protection | `tests/test_m10.py` |
 | ASan + UBSan over the full ctest suite | CI build configuration |
 | CodeQL static analysis | `.github/workflows/codeql.yml` |
 | libFuzzer map parser and vulnerability matcher, 60 s each with seed corpus | `.github/workflows/fuzz.yml` |

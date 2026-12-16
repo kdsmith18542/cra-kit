@@ -27,11 +27,17 @@ typedef struct {
  * Prints per-match lines. Returns 0 on success (including matches),
  * -1 on unreadable/malformed file. Counts are returned via out params.
  */
+/* Optional per-match reporting callback: `failed` is 1 for an uncleared
+ * match and 0 for a VEX-cleared match; `msg` ends with a newline. When
+ * NULL, lines are printed to stdout directly. */
+typedef void (*vuln_report_fn)(void *ud, int failed, const char *msg);
+
 int vuln_check_file(const char *vuln_path,
                     char names[][200], char versions[][128],
                     const int *has_version, int ncomp,
                     const vex_pair_t *vex, int nvex,
-                    int *out_entries, int *out_matched, int *out_failed);
+                    int *out_entries, int *out_matched, int *out_failed,
+                    vuln_report_fn report, void *report_ud);
 
 /* Deterministic version comparison (numeric runs numerically, alpha
  * runs case-insensitively). Returns <0, 0, >0. Exposed for tests. */

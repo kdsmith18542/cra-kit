@@ -345,7 +345,8 @@ static void process_record(const jp_t *j, int rec,
                            char names[][200], char versions[][128],
                            const int *has_version, int ncomp,
                            const vex_pair_t *vex, int nvex,
-                           int *entries, int *matched, int *failed) {
+                           int *entries, int *matched, int *failed,
+                           vuln_report_fn report, void *report_ud) {
     const char *ids[32];
     int nids = 0;
     const char *id = jstr(j, jfind(j, rec, "id"));
@@ -366,22 +367,28 @@ static void process_record(const jp_t *j, int rec,
         const char *pname = jstr(j, jfind(j, pkg, "name"));
         if (!pname) continue;
         for (int i = 0; i < ncomp; i++) {
+            char msg[640];
             if (!pkg_matches(names[i], pname)) continue;
             int hit = !has_version[i] || vuln_affects_version(j, a, versions[i]);
             if (!hit) continue;
             (*matched)++;
             if (vex_clears(vex, nvex, ids, nids)) {
-                printf("check: vuln %s matched component '%s'%s%s (package '%s') — cleared by VEX\n",
-                       prefer_cve(ids, nids), names[i],
-                       has_version[i] ? " " : " ", has_version[i] ? versions[i] : "(no version)",
-                       pname);
+                snprintf(msg, sizeof msg,
+                         "check: vuln %s matched component '%s' %s (package '%s') "
+                         "— cleared by VEX\n",
+                         prefer_cve(ids, nids), names[i],
+                         has_version[i] ? versions[i] : "(no version)", pname);
+                if (report) report(report_ud, 0, msg);
+                else fputs(msg, stdout);
             } else {
-                printf("check: FAIL — vuln %s affects component '%s'%s%s (package '%s'): %s\n",
-                       prefer_cve(ids, nids), names[i],
-                       has_version[i] ? " " : " ", has_version[i] ? versions[i] : "(no version)",
-                       pname,
-                       has_version[i] ? "no clearing VEX triage entry"
-                                      : "no version in SBOM; cannot rule out");
+                snprintf(msg, sizeof msg,
+                         "check: FAIL — vuln %s affects component '%s' %s (package '%s'): %s\n",
+                         prefer_cve(ids, nids), names[i],
+                         has_version[i] ? versions[i] : "(no version)", pname,
+                         has_version[i] ? "no clearing VEX triage entry"
+                                        : "no version in SBOM; cannot rule out");
+                if (report) report(report_ud, 1, msg);
+                else fputs(msg, stdout);
                 (*failed)++;
             }
         }
@@ -392,7 +399,8 @@ int vuln_check_file(const char *vuln_path,
                     char names[][200], char versions[][128],
                     const int *has_version, int ncomp,
                     const vex_pair_t *vex, int nvex,
-                    int *out_entries, int *out_matched, int *out_failed) {
+                    int *out_entries, int *out_matched, int *out_failed,
+                    vuln_report_fn report, void *report_ud) {
     *out_entries = *out_matched = *out_failed = 0;
     size_t len = 0;
     char *text = cra_read_file(vuln_path, VULN_FILE_CAP, &len);
@@ -434,7 +442,8 @@ int vuln_check_file(const char *vuln_path,
     for (int r = 0; r < nrec; r++) {
         if (j.pool[records[r]].type != J_OBJ) { jfree(&j); free(text); return -1; }
         process_record(&j, records[r], names, versions, has_version, ncomp,
-                       vex, nvex, out_entries, out_matched, out_failed);
+                       vex, nvex, out_entries, out_matched, out_failed,
+                       report, report_ud);
     }
     jfree(&j);
     free(text);

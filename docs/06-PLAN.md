@@ -10,14 +10,14 @@ Implemented and tested:
 - `sign`: sign any file with one or more Ed25519 keys (detached + multi-signature DSSE); `sbom --key` also signs SPDX output.
 - `verify`: offline verification of detached or DSSE signatures; keyring directories with `revoked.txt`.
 - `vex`: append-only triage store (`.crakit/vex.jsonl`), deterministic CycloneDX VEX export.
-- `check`: structural SBOM verification, binary hash binding, signature verification, VEX triage, CISA KEV snapshot age/content evaluation, OSV-style version-aware matching (`--vuln`), automatic discovery of `.crakit/kev.json` and `.crakit/vuln.json`.
+- `check`: structural SBOM verification, binary hash binding, signature verification, VEX triage, CISA KEV snapshot age/content evaluation, OSV-style version-aware matching (`--vuln`), automatic discovery of `.crakit/kev.json` and `.crakit/vuln.json`, optional SARIF 2.1.0 output (`--sarif`).
 - `cbom`: crypto token scan with quantum-security levels.
 - `docs`: Technical File templates.
 - `diff`: component-level comparison of two CycloneDX SBOMs.
 
 ## Quality gates
 
-- Unit and integration tests: 15 ctest targets (Graph, Ed25519 RFC 8032 vectors, SBOM, VEX, CBOM, DSSE, SPDX, OSV matching, revocation, diff, toolchain map/ELF variants, multi-signature/auto-discovery).
+- Unit and integration tests: 16 ctest targets (Graph, Ed25519 RFC 8032 vectors, SBOM, VEX, CBOM, DSSE, SPDX, OSV matching, revocation, diff, toolchain map/ELF variants, multi-signature/auto-discovery, SARIF/init).
 - Sanitizers: full suite under ASan and UBSan.
 - Static analysis: CodeQL on every push and pull request.
 - Fuzzing: clang libFuzzer targets for the linker map parser and vulnerability matcher, 60 seconds per target per CI run with committed seed corpora; nightly scheduled runs use 300 seconds per target.

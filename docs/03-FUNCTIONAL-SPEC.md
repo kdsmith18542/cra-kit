@@ -8,7 +8,7 @@
 
 ## `cra-kit init`
 
-Creates the working skeleton: `.crakit/config.toml` (support period, SBOM format, offline flag), `vex/`, and `docs/technical-file/README.md`.
+Creates the working skeleton: `.crakit/config.toml` (support period, SBOM format, offline flag), `vex/`, and `docs/technical-file/README.md`. Refuses to overwrite an existing config or README without `--force` (exit `2`).
 
 ## `cra-kit keygen [--out key.pem] [--pub pub.pem] [--force]`
 
@@ -48,7 +48,7 @@ Signs any file with one or more Ed25519 keys. Writes `FILE.sig` (detached signat
 
 ## `cra-kit check [options]`
 
-Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
+Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING`, `--sarif OUT.sarif`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
 
 Checks performed:
 
@@ -61,6 +61,8 @@ Checks performed:
 7. `--strict` additionally requires VEX evidence to be present.
 
 The final PASS line names which evidence was checked and which evaluations were skipped.
+
+With `--sarif FILE`, the check also writes a SARIF 2.1.0 log (rule ids `CRA-SBOM`, `CRA-SIGNATURE`, `CRA-VEX`, `CRA-VULN`, `CRA-KEV`) on every exit path, including per-vulnerability error results. Skipped evaluations are recorded as `note` results.
 
 ## `cra-kit cbom --project-root DIR --out FILE`
 

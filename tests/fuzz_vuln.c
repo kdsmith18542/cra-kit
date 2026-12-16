@@ -43,7 +43,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     vex[1].clears = 0;
 
     int e, m, failed;
-    vuln_check_file(path, names, versions, has, 2, vex, 2, &e, &m, &failed);
+    vuln_check_file(path, names, versions, has, 2, vex, 2, &e, &m, &failed, NULL, NULL);
     remove(path);
     return 0;
 }

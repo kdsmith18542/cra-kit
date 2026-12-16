@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <errno.h>
@@ -31,8 +32,21 @@ static int write_file(const char *path, const char *content) {
 
 int cmd_init(int argc, char **argv) {
     int force = 0;
-    for (int i = 0; i < argc; i++) if (strcmp(argv[i], "--force") == 0) force = 1;
-    (void)force;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--force") == 0) force = 1;
+        else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            printf("usage: cra-kit init [--force]\n");
+            return 0;
+        } else {
+            fprintf(stderr, "init: unknown option %s\n", argv[i]);
+            return CRA_EXIT_USAGE;
+        }
+    }
+    if (!force && (access(".crakit/config.toml", F_OK) == 0 ||
+                   access("docs/technical-file/README.md", F_OK) == 0)) {
+        fprintf(stderr, "init: refusing to overwrite existing skeleton (use --force)\n");
+        return CRA_EXIT_POLICY_FAIL;
+    }
     if (mkdir_p(".crakit") != 0) { fprintf(stderr, "cannot create .crakit\n"); return 1; }
     if (mkdir_p("vex") != 0 || mkdir_p("docs/technical-file") != 0) return 1;
     if (write_file(".crakit/config.toml",

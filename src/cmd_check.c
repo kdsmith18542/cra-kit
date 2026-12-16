@@ -1,31 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * cra-kit check — minimal real CI gate (M2 slice of docs/03).
+ * cra-kit check — offline CI gate over SBOM, binary, signature, VEX,
+ * KEV and OSV-style vulnerability data.
  *
- * What this gate actually verifies today:
- *  - SBOM exists, is syntactically valid JSON, and is CycloneDX 1.6
- *  - every component carries name + unique bom-ref; any hash present
- *    is well-formed hex of the right length for its algorithm
- *  - with --binary: root component SHA-256/SHA-512 match the binary
- *    on disk (SBOM is bound to this artifact), and the SBOM is not
- *    older than the binary
- *  - with --vex: the VEX file exists and is valid JSON
+ * Verifies:
+ *  - SBOM exists, is valid JSON, CycloneDX 1.6, unique bom-refs,
+ *    at least one component, well-formed hashes
+ *  - with --binary: SBOM root SHA-256/SHA-512 match the binary and the
+ *    SBOM is not older than the binary
+ *  - with --signature/--pub: Ed25519 signature (detached or DSSE) is
+ *    valid and not revoked; exit 4 on failure
+ *  - VEX file/store parses (fail-closed)
+ *  - --vuln: OSV-style records matched by package name and version
+ *    ranges against SBOM components; uncleared match = exit 2
+ *  - --kev: snapshot age check (>30d warn, --strict fail) and content
+ *    matching against components; uncleared match = exit 2
+ *  - --strict: requires VEX evidence to be present
+ *  - --sarif FILE: writes SARIF 2.1.0 results (atexit, all paths)
  *
- * M3: VEX store discovery (.crakit/vex.jsonl) + KEV snapshot
- * staleness (>30d warn, --strict fail). Reachable-CVE evaluation
- * against KEV contents is still an explicit skip, never "clean".
- * --strict fails when no VEX evidence exists at all.
- * --signature/--pub: signature verification is not implemented yet,
- * so check fails closed (exit 4) rather than waving it through.
- *
- * Exit codes (docs/02 §2.4): 0 pass, 2 policy fail, 3 usage,
- * 4 verify fail.
+ * Exit codes: 0 pass, 2 policy fail, 3 usage, 4 verify fail.
+ * Missing evidence is reported as FAIL or skip, never as clean.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 #include "cra.h"
 #include "crypto.h"
@@ -35,6 +36,114 @@
 
 #define CHECK_CAP (64u * 1024u * 1024u)
 #define MAX_COMPONENTS 8192
+
+/* ---- optional SARIF 2.1.0 output (--sarif FILE) ---- */
+
+#define SF_MAX 128
+static struct {
+    char path[1024];
+    char artifact[1024];
+    int registered;
+    int n;
+    struct { char level[16]; char rule[32]; char msg[512]; } items[SF_MAX];
+} g_sf;
+
+static void sf_escape(FILE *f, const char *s) {
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { fputc('\\', f); fputc(c, f); }
+        else if (c == '\n') fputs("\\n", f);
+        else if (c == '\r') fputs("\\r", f);
+        else if (c == '\t') fputs("\\t", f);
+        else if (c < 0x20) fprintf(f, "\\u%04x", c);
+        else fputc(c, f);
+    }
+}
+
+static void sf_write(void) {
+    FILE *f;
+    int i;
+    if (!g_sf.path[0]) return;
+    f = fopen(g_sf.path, "w");
+    if (!f) {
+        fprintf(stderr, "check: cannot write SARIF %s\n", g_sf.path);
+        return;
+    }
+    fprintf(f, "{\n  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n"
+               "  \"version\": \"2.1.0\",\n  \"runs\": [\n    {\n"
+               "      \"tool\": {\"driver\": {\"name\": \"cra-kit\", \"version\": \"%s\", "
+               "\"informationUri\": \"https://github.com/kdsmith18542/cra-kit\"}},\n"
+               "      \"results\": [", CRA_VERSION);
+    for (i = 0; i < g_sf.n; i++) {
+        fprintf(f, "%s\n        {\"ruleId\": \"%s\", \"level\": \"%s\", \"message\": {\"text\": \"",
+                i ? "," : "", g_sf.items[i].rule, g_sf.items[i].level);
+        sf_escape(f, g_sf.items[i].msg);
+        fprintf(f, "\"}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"");
+        sf_escape(f, g_sf.artifact[0] ? g_sf.artifact : "sbom.cdx.json");
+        fprintf(f, "\"}}}]}");
+    }
+    fprintf(f, "\n      ]\n    }\n  ]\n}\n");
+    fclose(f);
+}
+
+static void sf_record(const char *level, const char *rule, const char *fmt, va_list ap) {
+    if (!g_sf.path[0] || g_sf.n >= SF_MAX) return;
+    snprintf(g_sf.items[g_sf.n].level, sizeof g_sf.items[g_sf.n].level, "%s", level);
+    snprintf(g_sf.items[g_sf.n].rule, sizeof g_sf.items[g_sf.n].rule, "%s", rule);
+    vsnprintf(g_sf.items[g_sf.n].msg, sizeof g_sf.items[g_sf.n].msg, fmt, ap);
+    g_sf.n++;
+}
+
+/* printf-equivalent that also records an error SARIF result. */
+static void sf_fail(const char *rule, const char *fmt, ...) {
+    va_list ap, ap2;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    va_start(ap2, fmt);
+    sf_record("error", rule, fmt, ap2);
+    va_end(ap2);
+}
+
+/* printf-equivalent with explicit SARIF level (error / warning / note). */
+static void sf_level(const char *level, const char *rule, const char *fmt, ...) {
+    va_list ap, ap2;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    va_start(ap2, fmt);
+    sf_record(level, rule, fmt, ap2);
+    va_end(ap2);
+}
+
+/* Record a SARIF note without printing to stdout. */
+static void sf_note(const char *rule, const char *fmt, ...) {
+    va_list ap;
+    if (!g_sf.path[0] || g_sf.n >= SF_MAX) return;
+    snprintf(g_sf.items[g_sf.n].level, sizeof g_sf.items[g_sf.n].level, "note");
+    snprintf(g_sf.items[g_sf.n].rule, sizeof g_sf.items[g_sf.n].rule, "%s", rule);
+    va_start(ap, fmt);
+    vsnprintf(g_sf.items[g_sf.n].msg, sizeof g_sf.items[g_sf.n].msg, fmt, ap);
+    va_end(ap);
+    g_sf.n++;
+}
+
+/* Record a SARIF result from an already formatted message (no printing). */
+static void sf_msg(const char *level, const char *rule, const char *msg) {
+    if (!g_sf.path[0] || g_sf.n >= SF_MAX) return;
+    snprintf(g_sf.items[g_sf.n].level, sizeof g_sf.items[g_sf.n].level, "%s", level);
+    snprintf(g_sf.items[g_sf.n].rule, sizeof g_sf.items[g_sf.n].rule, "%s", rule);
+    snprintf(g_sf.items[g_sf.n].msg, sizeof g_sf.items[g_sf.n].msg, "%s", msg);
+    g_sf.n++;
+}
+
+/* Per-match callback for vuln_check_file: prints the line and records
+ * uncleared matches as SARIF errors (with CVE details). */
+static void vuln_report(void *ud, int failed, const char *msg) {
+    (void)ud;
+    fputs(msg, stdout);
+    if (failed) sf_msg("error", "CRA-VULN", msg);
+}
 
 static char *read_file(const char *path, size_t *out_len) {
     struct stat st;
@@ -375,7 +484,7 @@ static void kev_check(const char *kjson, char names[][200], int nnames,
                     printf("check: KEV %s matched component '%s' (product '%s') "
                            "— cleared by VEX (%s)\n", cve, names[i], product, v->verdict);
                 } else {
-                    printf("check: FAIL — KEV %s affects component '%s' (product '%s'): %s\n",
+                    sf_fail("CRA-KEV", "check: FAIL — KEV %s affects component '%s' (product '%s'): %s\n",
                            cve, names[i], product,
                            v ? "VEX verdict does not clear it" : "no VEX triage entry");
                     failed++;
@@ -391,7 +500,7 @@ static void kev_check(const char *kjson, char names[][200], int nnames,
 
 int cmd_check(int argc, char **argv) {
     const char *sbom = "sbom.cdx.json";
-    const char *binary = NULL, *vex = NULL, *kev = NULL, *vuln = NULL;
+    const char *binary = NULL, *vex = NULL, *kev = NULL, *vuln = NULL, *sarif = NULL;
     const char *signature = NULL, *pub = NULL;
     int strict = 0;
     for (int i = 0; i < argc; i++) {
@@ -402,12 +511,14 @@ int cmd_check(int argc, char **argv) {
         else if (strcmp(a, "--vex") == 0) dst = &vex;
         else if (strcmp(a, "--kev") == 0) dst = &kev;
         else if (strcmp(a, "--vuln") == 0) dst = &vuln;
+        else if (strcmp(a, "--sarif") == 0) dst = &sarif;
         else if (strcmp(a, "--signature") == 0) dst = &signature;
         else if (strcmp(a, "--pub") == 0) dst = &pub;
         else if (strcmp(a, "--strict") == 0) { strict = 1; continue; }
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit check [--sbom FILE] [--binary FILE] [--vex FILE] "
-                   "[--vuln OSV.json] [--kev FILE] [--signature FILE --pub FILE] [--strict]\n");
+                   "[--vuln OSV.json] [--kev FILE] [--signature FILE --pub FILE] "
+                   "[--sarif OUT.sarif] [--strict]\n");
             return 0;
         } else if (a[0] != '-') {
             sbom = a; /* positional SBOM path */
@@ -430,11 +541,22 @@ int cmd_check(int argc, char **argv) {
     /* Auto-discover offline vulnerability data from the project directory. */
     if (!kev && access(".crakit/kev.json", R_OK) == 0) kev = ".crakit/kev.json";
     if (!vuln && access(".crakit/vuln.json", R_OK) == 0) vuln = ".crakit/vuln.json";
+    if (sarif) {
+        if (snprintf(g_sf.path, sizeof g_sf.path, "%s", sarif) >= (int)sizeof g_sf.path) {
+            fprintf(stderr, "check: --sarif path too long\n");
+            return CRA_EXIT_USAGE;
+        }
+        snprintf(g_sf.artifact, sizeof g_sf.artifact, "%s", sbom);
+        if (!g_sf.registered) {
+            atexit(sf_write);
+            g_sf.registered = 1;
+        }
+    }
 
     size_t sbom_len = 0;
     char *json = read_file(sbom, &sbom_len);
     if (!json) {
-        printf("check: FAIL — SBOM %s missing or unreadable (not clean: no evidence)\n", sbom);
+        sf_fail("CRA-SBOM", "check: FAIL — SBOM %s missing or unreadable (not clean: no evidence)\n", sbom);
         return CRA_EXIT_POLICY_FAIL;
     }
     int sig_verified = 0;
@@ -444,10 +566,10 @@ int cmd_check(int argc, char **argv) {
                                        sig_keyid, sizeof sig_keyid);
         if (vrc != 0) {
             if (vrc == -2)
-                printf("check: FAIL — signature on %s was made by a REVOKED key "
+                sf_fail("CRA-SIGNATURE", "check: FAIL — signature on %s was made by a REVOKED key "
                        "(listed in keyring revoked.txt)\n", sbom);
             else
-                printf("check: FAIL — Ed25519 signature verification failed for %s\n", sbom);
+                sf_fail("CRA-SIGNATURE", "check: FAIL — Ed25519 signature verification failed for %s\n", sbom);
             free(json);
             return CRA_EXIT_VERIFY_FAIL;
         }
@@ -455,25 +577,25 @@ int cmd_check(int argc, char **argv) {
         printf("check: signature verified (Ed25519 key %s)\n", sig_keyid);
     }
     if (!json_valid(json)) {
-        printf("check: FAIL — SBOM %s is not valid JSON\n", sbom);
+        sf_fail("CRA-SBOM", "check: FAIL — SBOM %s is not valid JSON\n", sbom);
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     char fmt[64] = "", spec[32] = "";
     if (!extract_string(json, "bomFormat", fmt, sizeof(fmt)) ||
         strcmp(fmt, "CycloneDX") != 0) {
-        printf("check: FAIL — %s is not a CycloneDX BOM\n", sbom);
+        sf_fail("CRA-SBOM", "check: FAIL — %s is not a CycloneDX BOM\n", sbom);
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     if (!extract_string(json, "specVersion", spec, sizeof(spec)) ||
         strcmp(spec, "1.6") != 0) {
-        printf("check: FAIL — specVersion '%s' != 1.6\n", spec);
+        sf_fail("CRA-SBOM", "check: FAIL — specVersion '%s' != 1.6\n", spec);
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     if (!strstr(json, "\"components\"")) {
-        printf("check: FAIL — SBOM has no components array\n");
+        sf_fail("CRA-SBOM", "check: FAIL — SBOM has no components array\n");
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
@@ -481,19 +603,19 @@ int cmd_check(int argc, char **argv) {
     static char refs[MAX_COMPONENTS][160];
     int nrefs = collect_bom_refs(json, refs, MAX_COMPONENTS);
     if (nrefs < 0) {
-        printf("check: FAIL — duplicate or malformed bom-ref in %s\n", sbom);
+        sf_fail("CRA-SBOM", "check: FAIL — duplicate or malformed bom-ref in %s\n", sbom);
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     /* root + at least one component */
     if (nrefs < 2) {
-        printf("check: FAIL — SBOM lists no components (empty graph is not evidence)\n");
+        sf_fail("CRA-SBOM", "check: FAIL — SBOM lists no components (empty graph is not evidence)\n");
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     int nhashes = 0;
     if (validate_hashes(json, &nhashes) != 0) {
-        printf("check: FAIL — malformed or unknown-algorithm hash in %s\n", sbom);
+        sf_fail("CRA-SBOM", "check: FAIL — malformed or unknown-algorithm hash in %s\n", sbom);
         free(json);
         return CRA_EXIT_POLICY_FAIL;
     }
@@ -501,25 +623,25 @@ int cmd_check(int argc, char **argv) {
     if (binary) {
         char sha256[65] = "", sha512[129] = "";
         if (cra_hash_file(binary, sha256, sha512) != 0) {
-            printf("check: FAIL — cannot hash binary %s\n", binary);
+            sf_fail("CRA-SBOM", "check: FAIL — cannot hash binary %s\n", binary);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (!strstr(json, sha256)) {
-            printf("check: FAIL — SBOM root SHA-256 does not match binary %s "
+            sf_fail("CRA-SBOM", "check: FAIL — SBOM root SHA-256 does not match binary %s "
                    "(SBOM not bound to this artifact)\n", binary);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (!strstr(json, sha512)) {
-            printf("check: FAIL — SBOM root SHA-512 does not match binary %s\n", binary);
+            sf_fail("CRA-SBOM", "check: FAIL — SBOM root SHA-512 does not match binary %s\n", binary);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         struct stat s_st, b_st;
         if (stat(sbom, &s_st) == 0 && stat(binary, &b_st) == 0 &&
             s_st.st_mtime < b_st.st_mtime) {
-            printf("check: FAIL — SBOM is older than binary %s (stale evidence)\n", binary);
+            sf_fail("CRA-SBOM", "check: FAIL — SBOM is older than binary %s (stale evidence)\n", binary);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
@@ -531,7 +653,7 @@ int cmd_check(int argc, char **argv) {
         size_t vlen = 0;
         char *vjson = read_file(vex, &vlen);
         if (!vjson) {
-            printf("check: FAIL — VEX %s missing or unreadable\n", vex);
+            sf_fail("CRA-VEX", "check: FAIL — VEX %s missing or unreadable\n", vex);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
@@ -552,7 +674,7 @@ int cmd_check(int argc, char **argv) {
         }
         free(vjson);
         if (!ok) {
-            printf("check: FAIL — VEX %s is not valid JSON\n", vex);
+            sf_fail("CRA-VEX", "check: FAIL — VEX %s is not valid JSON\n", vex);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
@@ -584,7 +706,7 @@ int cmd_check(int argc, char **argv) {
             }
             free(store);
             if (bad) {
-                printf("check: FAIL — VEX store .crakit/vex.jsonl is malformed "
+                sf_fail("CRA-VEX", "check: FAIL — VEX store .crakit/vex.jsonl is malformed "
                        "(refusing to ignore triage evidence)\n");
                 free(json);
                 return CRA_EXIT_POLICY_FAIL;
@@ -602,13 +724,14 @@ int cmd_check(int argc, char **argv) {
     int vuln_entries = 0, vuln_matched = 0, vuln_failed = 0;
     if (vuln) {
         if (vuln_check_file(vuln, comp_names, comp_versions, comp_has_version, ncomp,
-                            vpairs, nvex, &vuln_entries, &vuln_matched, &vuln_failed) != 0) {
-            printf("check: FAIL — vulnerability file %s unreadable or invalid OSV JSON\n", vuln);
+                            vpairs, nvex, &vuln_entries, &vuln_matched, &vuln_failed,
+                            vuln_report, NULL) != 0) {
+            sf_fail("CRA-VULN", "check: FAIL — vulnerability file %s unreadable or invalid OSV JSON\n", vuln);
             free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (vuln_failed > 0) {
-            printf("check: FAIL — %d vulnerability match(es) not cleared by VEX "
+            sf_fail("CRA-VULN", "check: FAIL — %d vulnerability match(es) not cleared by VEX "
                    "(%d records, %d component match(es))\n",
                    vuln_failed, vuln_entries, vuln_matched);
             free(json);
@@ -625,14 +748,14 @@ int cmd_check(int argc, char **argv) {
         size_t klen = 0;
         char *kjson = cra_read_file(kev, CHECK_CAP, &klen);
         if (!kjson || !json_valid(kjson)) {
-            printf("check: FAIL — KEV snapshot %s missing or not valid JSON\n", kev);
+            sf_fail("CRA-KEV", "check: FAIL — KEV snapshot %s missing or not valid JSON\n", kev);
             free(kjson); free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         char kdate[32] = "";
         if (!cra_json_get_string(kjson, "dateReleased", kdate, sizeof(kdate)) &&
             !cra_json_get_string(kjson, "date", kdate, sizeof(kdate))) {
-            printf("check: FAIL — KEV snapshot %s has no dateReleased/date; "
+            sf_fail("CRA-KEV", "check: FAIL — KEV snapshot %s has no dateReleased/date; "
                    "staleness cannot be assessed\n", kev);
             free(kjson); free(json);
             return CRA_EXIT_POLICY_FAIL;
@@ -641,12 +764,12 @@ int cmd_check(int argc, char **argv) {
         char today[11]; cra_today(today);
         kev_age = cra_days_between(kdate, today);
         if (kev_age < 0) {
-            printf("check: FAIL — KEV snapshot date %s unparseable\n", kdate);
+            sf_fail("CRA-KEV", "check: FAIL — KEV snapshot date %s unparseable\n", kdate);
             free(kjson); free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (kev_age > 30) {
-            printf("check: %s — KEV snapshot is %ld days old (>30d)%s\n",
+            sf_level(strict ? "error" : "warning", "CRA-KEV", "check: %s — KEV snapshot is %ld days old (>30d)%s\n",
                    strict ? "FAIL (--strict)" : "WARN", kev_age,
                    strict ? "" : "; refresh the snapshot");
             if (strict) { free(kjson); free(json); return CRA_EXIT_POLICY_FAIL; }
@@ -655,7 +778,7 @@ int cmd_check(int argc, char **argv) {
                   &kev_entries, &kev_matched, &kev_failed);
         free(kjson);
         if (kev_failed > 0) {
-            printf("check: FAIL — %d KEV-matched CVE(s) not cleared by VEX "
+            sf_fail("CRA-KEV", "check: FAIL — %d KEV-matched CVE(s) not cleared by VEX "
                    "(%d KEV entries, %d component match(es))\n",
                    kev_failed, kev_entries, kev_matched);
             free(json);
@@ -680,10 +803,11 @@ int cmd_check(int argc, char **argv) {
 
     if (!vex) {
         if (strict) {
-            printf("check: FAIL (--strict) — no VEX supplied (no --vex and no "
+            sf_fail("CRA-VEX", "check: FAIL (--strict) — no VEX supplied (no --vex and no "
                    ".crakit/vex.jsonl entries); refusing to call this clean\n");
             return CRA_EXIT_POLICY_FAIL;
         }
+        sf_note("CRA-VULN", "vulnerability reachability not evaluated (no VEX supplied)");
         printf("check: PASS (structural gate only: %d bom-refs, %d hashes validated%s%s%s%s) "
                "— skip: vulnerability reachability not evaluated (no VEX supplied%s); "
                "this is not a 'clean' verdict\n",
@@ -692,6 +816,8 @@ int cmd_check(int argc, char **argv) {
                eval_done ? "" : " and no --kev/--vuln");
         return CRA_EXIT_PASS;
     }
+    if (!eval_done)
+        sf_note("CRA-VULN", "reachable-CVE evaluation against KEV/vuln DB not performed (no --kev/--vuln supplied)");
     printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s%s%s%s%s) "
            "— %s\n",
            nrefs, nhashes, binary ? ", binary hash bound" : "",
