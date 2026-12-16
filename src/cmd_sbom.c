@@ -97,20 +97,33 @@ static void property(FILE *f, const char *name, const char *value, int *first) {
 
 int cmd_sbom(int argc, char **argv) {
     const char *map = NULL, *binary = NULL, *cdx = "sbom.cdx.json";
-    const char *ccdb = NULL, *buildlog = NULL, *key = NULL, *spdx = NULL;
+    const char *ccdb = NULL, *buildlog = NULL, *spdx = NULL;
+    const char *keys[8];
+    int nkeys = 0;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
         const char **dst = NULL;
+        if (strcmp(a, "--key") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "sbom: --key requires a value\n");
+                return CRA_EXIT_USAGE;
+            }
+            if (nkeys >= 8) {
+                fprintf(stderr, "sbom: at most 8 --key options\n");
+                return CRA_EXIT_USAGE;
+            }
+            keys[nkeys++] = argv[++i];
+            continue;
+        }
         if (strcmp(a, "--map") == 0) dst = &map;
         else if (strcmp(a, "--binary") == 0) dst = &binary;
         else if (strcmp(a, "--cdx") == 0) dst = &cdx;
         else if (strcmp(a, "--spdx") == 0) dst = &spdx;
         else if (strcmp(a, "--ccdb") == 0) dst = &ccdb;
         else if (strcmp(a, "--build-log") == 0) dst = &buildlog;
-        else if (strcmp(a, "--key") == 0) dst = &key;
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
-                   "[--build-log FILE] [--key key.pem] [--cdx OUT] [--spdx OUT]\n");
+                   "[--build-log FILE] [--key key.pem]... [--cdx OUT] [--spdx OUT]\n");
             return 0;
         } else {
             fprintf(stderr, "sbom: unknown option %s\n", a);
@@ -362,49 +375,30 @@ int cmd_sbom(int argc, char **argv) {
         printf("wrote %s (%zu packages, SPDX 2.3)\n", spdx, graph.n + 1);
     }
 
-    /* Optional Ed25519 signatures when --key is given:
-     *  - <cdx>.sig       detached (hex, deterministic)
-     *  - <cdx>.dsse.json DSSE envelope over the same bytes
-     * Both sign the exact bytes written above. */
-    if (key) {
-        size_t clen = 0;
-        char *bytes = cra_read_file(cdx, 256u * 1024u * 1024u, &clen);
-        if (!bytes) {
-            fprintf(stderr, "sbom: cannot read back %s for signing\n", cdx);
+    /* Ed25519 signatures when one or more --key options are given:
+     * signs the CycloneDX output and, if requested, the SPDX output.
+     * Each file gets <file>.sig (detached, first key) and
+     * <file>.dsse.json (one signature per key). */
+    if (nkeys > 0) {
+        char keyid[17] = "";
+        if (cra_sign_file(cdx, "application/vnd.cyclonedx+json", keys, nkeys,
+                          keyid, sizeof keyid) != 0) {
+            fprintf(stderr, "sbom: signing %s failed\n", cdx);
             return CRA_EXIT_POLICY_FAIL;
         }
-        uint8_t seed[32], pk[32], sk[64], sig[64];
-        if (cra_key_load_private(key, seed) != 0) {
-            fprintf(stderr, "sbom: cannot load Ed25519 private key %s\n", key);
-            free(bytes);
-            return CRA_EXIT_POLICY_FAIL;
+        printf("signed: %s.sig (Ed25519 key %s)\n", cdx, keyid);
+        printf("dsse: %s.dsse.json (%d signature%s, Ed25519 key %s)\n",
+               cdx, nkeys, nkeys == 1 ? "" : "s", keyid);
+        if (spdx) {
+            if (cra_sign_file(spdx, "application/spdx+json", keys, nkeys,
+                              keyid, sizeof keyid) != 0) {
+                fprintf(stderr, "sbom: signing %s failed\n", spdx);
+                return CRA_EXIT_POLICY_FAIL;
+            }
+            printf("signed: %s.sig (Ed25519 key %s)\n", spdx, keyid);
+            printf("dsse: %s.dsse.json (%d signature%s, Ed25519 key %s)\n",
+                   spdx, nkeys, nkeys == 1 ? "" : "s", keyid);
         }
-        cra_ed25519_keypair(seed, pk, sk);
-        cra_ed25519_sign((const uint8_t *)bytes, clen, sk, sig);
-        char sigpath[1024], dssepath[1024];
-        int bad = 0;
-        if (snprintf(sigpath, sizeof(sigpath), "%s.sig", cdx) >= (int)sizeof(sigpath) ||
-            snprintf(dssepath, sizeof(dssepath), "%s.dsse.json", cdx) >= (int)sizeof(dssepath)) {
-            fprintf(stderr, "sbom: signature path too long\n");
-            bad = 1;
-        }
-        int sret = bad ? -1 : cra_sig_save(sigpath, sig);
-        int dret = bad ? -1 : cra_dsse_write(dssepath, "application/vnd.cyclonedx+json",
-                                             (const uint8_t *)bytes, clen, pk, sk);
-        char keyid[17];
-        cra_keyid_hex(pk, keyid);
-        free(bytes);
-        memset(seed, 0, sizeof seed); memset(sk, 0, sizeof sk);
-        if (sret != 0) {
-            fprintf(stderr, "sbom: cannot write signature %s\n", sigpath);
-            return CRA_EXIT_POLICY_FAIL;
-        }
-        if (dret != 0) {
-            fprintf(stderr, "sbom: cannot write DSSE envelope %s\n", dssepath);
-            return CRA_EXIT_POLICY_FAIL;
-        }
-        printf("signed: %s (Ed25519 key %s)\n", sigpath, keyid);
-        printf("dsse: %s (Ed25519 key %s)\n", dssepath, keyid);
     }
     return 0;
 }

@@ -25,10 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include "cra.h"
 #include "crypto.h"
-#include "ed25519.h"
 #include "keys.h"
 #include "util.h"
 #include "vuln.h"
@@ -427,6 +427,9 @@ int cmd_check(int argc, char **argv) {
         fprintf(stderr, "check: --signature and --pub must be supplied together\n");
         return CRA_EXIT_USAGE;
     }
+    /* Auto-discover offline vulnerability data from the project directory. */
+    if (!kev && access(".crakit/kev.json", R_OK) == 0) kev = ".crakit/kev.json";
+    if (!vuln && access(".crakit/vuln.json", R_OK) == 0) vuln = ".crakit/vuln.json";
 
     size_t sbom_len = 0;
     char *json = read_file(sbom, &sbom_len);

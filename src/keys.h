@@ -36,6 +36,14 @@ int cra_dsse_write(const char *path, const char *payload_type,
                    const unsigned char *payload, size_t payload_len,
                    const uint8_t pk[32], const uint8_t sk[64]);
 
+/* Sign FILE with one or more Ed25519 private key PEMs (1..8). Writes
+ * FILE.sig (detached, first key) and FILE.dsse.json (one signature per
+ * key over the same PAE). Returns 0 on success; keyid_out receives the
+ * first key's id. */
+int cra_sign_file(const char *filepath, const char *payload_type,
+                  const char *const *keypaths, int nkeys,
+                  char *keyid_out, size_t keyid_sz);
+
 /* Verify `data` against a signature file: detached (hex or base64,
  * 64-byte Ed25519) or DSSE envelope JSON (detected by leading '{').
  * For DSSE, payloadType/payload must match `data` byte-for-byte.

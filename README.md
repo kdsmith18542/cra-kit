@@ -10,7 +10,7 @@ firmware.elf + firmware.map + compile_commands.json + build.log
 ## Features
 
 - **Build-truth SBOM**: GNU ld/LLD linker maps plus ARM armlink/IAR token fallback, `compile_commands.json` and build-log ingest; ELF32/ELF64 little- and big-endian Build-ID; link-trace pruning; deterministic CycloneDX 1.6 and SPDX 2.3 JSON; SHA-256/512 hashes; purl only for known vendored identities, `NOASSERTION` otherwise.
-- **Signing and verification**: Ed25519 through vendored Monocypher (dually licensed BSD-2-Clause / CC0-1.0); PKCS#8 and SPKI PEM keys; detached `.sig` and DSSE envelopes; keyring directories with `revoked.txt`; OpenSSL-interoperable.
+- **Signing and verification**: Ed25519 through vendored Monocypher (dually licensed BSD-2-Clause / CC0-1.0); PKCS#8 and SPKI PEM keys; detached `.sig` and multi-signature DSSE envelopes; keyring directories with `revoked.txt`; OpenSSL-interoperable.
 - **CI gate (`check`)**: SBOM structure, binary hash binding, staleness, signature, VEX triage, CISA KEV snapshot age/content, OSV-style version-aware vulnerability matching (`--vuln`). Missing evidence is reported as `skip`/`fail`, never as clean.
 - **VEX**: append-only triage store (`.crakit/vex.jsonl`) and CycloneDX VEX export.
 - **CBOM**: crypto token scan with quantum security levels.

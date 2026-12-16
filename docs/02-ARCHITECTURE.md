@@ -49,7 +49,7 @@ No daemon, no network. Language: C11. Single executable.
 
 - Exit codes: `0` pass, `2` policy failure / invalid evidence, `3` usage error, `4` signature verification failure.
 - Outputs: CycloneDX 1.6 JSON; SPDX 2.3 JSON; CycloneDX VEX 1.6 JSON; CBOM JSON.
-- DSSE: `payloadType` is `application/vnd.cyclonedx+json`, `application/spdx+json` or `application/octet-stream`; PAE format `DSSEv1`.
+- DSSE: `payloadType` is `application/vnd.cyclonedx+json`, `application/spdx+json` or `application/octet-stream`; PAE format `DSSEv1`; the `signatures` array holds one or more Ed25519 signatures (one per key).
 - Determinism: no timestamps except the SPDX `creationInfo.created` date, which honours `SOURCE_DATE_EPOCH`; components sorted; identical inputs yield identical bytes.
 
 ## 2.5 Build and distribution

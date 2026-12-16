@@ -301,34 +301,55 @@ static int json_raw_string(const char *text, const char *key,
     return 0;
 }
 
+static int dsse_write_n(const char *path, const char *payload_type,
+                        const unsigned char *payload, size_t payload_len,
+                        const uint8_t (*pks)[32], const uint8_t (*sks)[64], int nkeys) {
+    size_t pae_len = 0;
+    unsigned char *pae;
+    size_t b64_cap;
+    char *p64;
+    FILE *f;
+    int ok = 1;
+    if (nkeys < 1 || nkeys > 8) return -1;
+    pae = cra_dsse_pae(payload_type, payload, payload_len, &pae_len);
+    if (!pae) return -1;
+
+    b64_cap = ((payload_len + 2) / 3) * 4 + 8;
+    p64 = malloc(b64_cap);
+    if (!p64) { memset(pae, 0, pae_len); free(pae); return -1; }
+    if (cra_b64_encode(payload, payload_len, p64, b64_cap) < 0) {
+        memset(pae, 0, pae_len); free(pae); free(p64); return -1;
+    }
+
+    f = fopen(path, "w");
+    if (!f) { memset(pae, 0, pae_len); free(pae); free(p64); return -1; }
+    if (fprintf(f, "{\n  \"payloadType\": \"%s\",\n  \"payload\": \"%s\",\n"
+                   "  \"signatures\": [\n", payload_type, p64) < 0) ok = 0;
+    for (int i = 0; i < nkeys && ok; i++) {
+        uint8_t sig[64];
+        char s64[128], kid[17];
+        cra_ed25519_sign(pae, pae_len, sks[i], sig);
+        if (cra_b64_encode(sig, 64, s64, sizeof s64) < 0) { ok = 0; break; }
+        cra_keyid_hex(pks[i], kid);
+        if (fprintf(f, "    {\"keyid\": \"%s\", \"sig\": \"%s\"}%s\n",
+                    kid, s64, i + 1 < nkeys ? "," : "") < 0) ok = 0;
+    }
+    if (ok && fprintf(f, "  ]\n}\n") < 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    memset(pae, 0, pae_len);
+    free(pae);
+    free(p64);
+    return ok ? 0 : -1;
+}
+
 int cra_dsse_write(const char *path, const char *payload_type,
                    const unsigned char *payload, size_t payload_len,
                    const uint8_t pk[32], const uint8_t sk[64]) {
-    size_t pae_len = 0;
-    unsigned char *pae = cra_dsse_pae(payload_type, payload, payload_len, &pae_len);
-    if (!pae) return -1;
-    uint8_t sig[64];
-    cra_ed25519_sign(pae, pae_len, sk, sig);
-    memset(pae, 0, pae_len);
-    free(pae);
-
-    size_t b64_cap = ((payload_len + 2) / 3) * 4 + 8;
-    char *p64 = malloc(b64_cap);
-    if (!p64) return -1;
-    if (cra_b64_encode(payload, payload_len, p64, b64_cap) < 0) { free(p64); return -1; }
-    char s64[128], kid[17];
-    if (cra_b64_encode(sig, 64, s64, sizeof s64) < 0) { free(p64); return -1; }
-    cra_keyid_hex(pk, kid);
-
-    FILE *f = fopen(path, "w");
-    if (!f) { free(p64); return -1; }
-    int ok = 1;
-    if (fprintf(f, "{\n  \"payloadType\": \"%s\",\n  \"payload\": \"%s\",\n"
-                   "  \"signatures\": [\n    {\"keyid\": \"%s\", \"sig\": \"%s\"}\n  ]\n}\n",
-                payload_type, p64, kid, s64) < 0) ok = 0;
-    if (fclose(f) != 0) ok = 0;
-    free(p64);
-    return ok ? 0 : -1;
+    uint8_t pks[1][32], sks[1][64];
+    memcpy(pks[0], pk, 32);
+    memcpy(sks[0], sk, 64);
+    return dsse_write_n(path, payload_type, payload, payload_len,
+                        (const uint8_t (*)[32])pks, (const uint8_t (*)[64])sks, 1);
 }
 
 static int verify_dsse(const char *text, const uint8_t pk[32],
@@ -346,20 +367,27 @@ static int verify_dsse(const char *text, const uint8_t pk[32],
     int dn = cra_b64_decode(p64, p64len, dec, dec_cap);
     int rc = -1;
     if (dn >= 0 && (size_t)dn == len && (len == 0 || memcmp(dec, data, len) == 0)) {
-        const char *s64 = NULL;
-        size_t s64len = 0;
-        if (json_raw_string(text, "sig", &s64, &s64len) == 0) {
-            unsigned char sig[96];
-            int sn = cra_b64_decode(s64, s64len, sig, sizeof sig);
-            if (sn == 64) {
-                size_t pae_len = 0;
-                unsigned char *pae = cra_dsse_pae(ptype, data, len, &pae_len);
-                if (pae) {
-                    if (cra_ed25519_verify(pae, pae_len, pk, sig) == 0) rc = 0;
-                    memset(pae, 0, pae_len);
-                    free(pae);
+        /* Try every signature in the DSSE signatures array. */
+        size_t pae_len = 0;
+        unsigned char *pae = cra_dsse_pae(ptype, data, len, &pae_len);
+        if (pae) {
+            const char *cursor = text;
+            for (;;) {
+                const char *s64 = NULL;
+                size_t s64len = 0;
+                unsigned char sig[96];
+                int sn;
+                if (json_raw_string(cursor, "sig", &s64, &s64len) != 0) break;
+                sn = cra_b64_decode(s64, s64len, sig, sizeof sig);
+                if (sn == 64 && cra_ed25519_verify(pae, pae_len, pk, sig) == 0) {
+                    rc = 0;
+                    break;
                 }
+                cursor = s64 + s64len;
+                if (!*cursor) break;
             }
+            memset(pae, 0, pae_len);
+            free(pae);
         }
     }
     free(dec);
@@ -485,4 +513,53 @@ int cra_sig_verify_bytes(const char *sigpath, const char *pubpath,
         memcpy(keyid_out, kid, 17);
     }
     return 0;
+}
+
+int cra_sign_file(const char *filepath, const char *payload_type,
+                  const char *const *keypaths, int nkeys,
+                  char *keyid_out, size_t keyid_sz) {
+    size_t len = 0;
+    char *bytes;
+    uint8_t pks[8][32], sks[8][64];
+    char sigpath[1024], dssepath[1024];
+    int ok = 1;
+
+    if (!filepath || !payload_type || nkeys < 1 || nkeys > 8) return -1;
+    bytes = cra_read_file(filepath, 256u * 1024u * 1024u, &len);
+    if (!bytes) return -1;
+
+    for (int i = 0; i < nkeys && ok; i++) {
+        uint8_t seed[32];
+        if (cra_key_load_private(keypaths[i], seed) != 0) { ok = 0; break; }
+        cra_ed25519_keypair(seed, pks[i], sks[i]);
+        memset(seed, 0, sizeof seed);
+    }
+    if (!ok) {
+        for (int i = 0; i < nkeys; i++) memset(sks[i], 0, sizeof sks[i]);
+        free(bytes);
+        return -1;
+    }
+
+    if (snprintf(sigpath, sizeof sigpath, "%s.sig", filepath) >= (int)sizeof sigpath ||
+        snprintf(dssepath, sizeof dssepath, "%s.dsse.json", filepath) >= (int)sizeof dssepath)
+        ok = 0;
+    if (ok) {
+        uint8_t sig[64];
+        cra_ed25519_sign((const uint8_t *)bytes, len, sks[0], sig);
+        if (cra_sig_save(sigpath, sig) != 0) ok = 0;
+    }
+    if (ok) {
+        const uint8_t (*pkp)[32] = (const uint8_t (*)[32])pks;
+        const uint8_t (*skp)[64] = (const uint8_t (*)[64])sks;
+        if (dsse_write_n(dssepath, payload_type, (const uint8_t *)bytes, len,
+                         pkp, skp, nkeys) != 0) ok = 0;
+    }
+    if (ok && keyid_out && keyid_sz >= 17) {
+        char kid[17];
+        cra_keyid_hex(pks[0], kid);
+        memcpy(keyid_out, kid, 17);
+    }
+    for (int i = 0; i < nkeys; i++) memset(sks[i], 0, sizeof sks[i]);
+    free(bytes);
+    return ok ? 0 : -1;
 }

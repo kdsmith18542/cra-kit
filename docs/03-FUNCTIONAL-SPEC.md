@@ -19,17 +19,17 @@ Creates the working skeleton: `.crakit/config.toml` (support period, SBOM format
 
 ## `cra-kit sbom [options]`
 
-Options: `--map FILE`, `--ccdb FILE`, `--build-log FILE`, `--binary FILE`, `--cdx OUT` (default `sbom.cdx.json`), `--spdx OUT`, `--key PRIVATE.pem`. At least one input is required.
+Options: `--map FILE`, `--ccdb FILE`, `--build-log FILE`, `--binary FILE`, `--cdx OUT` (default `sbom.cdx.json`), `--spdx OUT`, `--key PRIVATE.pem` (repeatable, up to 8 keys). At least one input is required.
 
 - Components come from the linker map, `compile_commands.json` and build-log link tokens. GNU ld/LLD maps use the native parsers; other map formats (ARM armlink/Keil, IAR) are scanned for object/archive tokens. When map or build-log data is present, `compile_commands.json` entries are pruned to linked translation units.
 - Binary outputs include SHA-256 and SHA-512 of the artifact and the ELF Build-ID as a property.
 - Component hashes cover locatable object files or archive members. A purl is emitted only for an explicitly vendored identity (`vendor/<name>/<version>/`, `third_party/<name>-<version>/`, etc.); otherwise supplier and license are `NOASSERTION`.
 - `--cdx` emits CycloneDX 1.6 JSON. `--spdx` emits SPDX 2.3 JSON with packages, checksums, purl external references, and `DESCRIBES`/`DEPENDS_ON` relationships.
-- With `--key`, signs the CycloneDX output, producing `<cdx>.sig` (detached, 128 hex characters) and `<cdx>.dsse.json` (DSSE envelope with `payloadType` `application/vnd.cyclonedx+json`).
+- With `--key` (one or more), signs the CycloneDX output and, when `--spdx` is given, the SPDX output. Each signed file gets `<file>.sig` (detached signature from the first key) and `<file>.dsse.json` (one signature per key; payload type `application/vnd.cyclonedx+json` or `application/spdx+json`).
 
-## `cra-kit sign FILE --key PRIVATE.pem [--type MIME]`
+## `cra-kit sign FILE --key PRIVATE.pem [--key PRIVATE2.pem ...] [--type MIME]`
 
-Signs any file. Writes `FILE.sig` (detached Ed25519 signature, hex) and `FILE.dsse.json` (DSSE envelope). The payload type defaults to `application/vnd.cyclonedx+json` for `*.cdx.json`, `application/spdx+json` for `*.spdx.json`, and `application/octet-stream` otherwise.
+Signs any file with one or more Ed25519 keys. Writes `FILE.sig` (detached signature from the first key) and `FILE.dsse.json` (DSSE envelope with one signature per key). The payload type defaults to `application/vnd.cyclonedx+json` for `*.cdx.json`, `application/spdx+json` for `*.spdx.json`, and `application/octet-stream` otherwise.
 
 ## `cra-kit verify FILE --pub KEY_OR_KEYRING [--signature FILE]`
 
@@ -48,7 +48,7 @@ Signs any file. Writes `FILE.sig` (detached Ed25519 signature, hex) and `FILE.ds
 
 ## `cra-kit check [options]`
 
-Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING`, `--strict`.
+Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
 
 Checks performed:
 

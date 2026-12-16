@@ -21,6 +21,7 @@
 | OSV-style version and range matching; wrapper shapes; malformed input; unknown-version fail-closed | `tests/test_m6.py` |
 | SBOM determinism, binary hash binding, VEX fail-closed, CBOM quantum levels | `tests/test_m2.py`, `tests/test_m3.py`, `tests/test_graph.c` |
 | Generic signing, keyring revocation, SBOM diff | `tests/test_m7.py` |
+| Multi-signature DSSE, signed SPDX output, `.crakit` auto-discovery | `tests/test_m9.py` |
 | ASan + UBSan over the full ctest suite | CI build configuration |
 | CodeQL static analysis | `.github/workflows/codeql.yml` |
 | libFuzzer map parser and vulnerability matcher, 60 s each with seed corpus | `.github/workflows/fuzz.yml` |
