@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
  * cra-kit diff — compare two CycloneDX SBOMs component-by-component.
- * Reports added / removed / changed (SHA-256) components, sorted and
- * deterministic. `--fail-on-findings` exits 2 when differences exist.
+ * Components are keyed by name+version; a matching component is
+ * reported changed when SHA-256, SHA-512, purl, or license (first
+ * license expression/id/name, or NOASSERTION) differs. One
+ * deterministic line is printed per differing field; SHA-256-only
+ * changes keep the "(sha256 A -> B)" form. Added / removed / changed
+ * output is sorted and deterministic. `--fail-on-findings` exits 2
+ * when differences exist.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +22,9 @@ typedef struct {
     char name[200];
     char version[128];
     char sha256[65];
+    char sha512[129];
+    char purl[512];
+    char license[256];
 } dcomp_t;
 
 static dcomp_t comps_a[DIFF_MAX], comps_b[DIFF_MAX];
@@ -52,6 +60,85 @@ static int field_between(const char *start, const char *end, const char *key,
     return 0;
 }
 
+/* Pointer to the value after "key": within [start, end), or NULL. */
+static const char *find_value(const char *start, const char *end, const char *key) {
+    char pat[64];
+    const char *p = start;
+    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return NULL;
+    while (p < end) {
+        const char *f = strstr(p, pat);
+        const char *q;
+        if (!f || f >= end) return NULL;
+        q = f + strlen(pat);
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q < end && *q == ':') {
+            q++;
+            while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+            if (q < end) return q;
+        }
+        p = f + strlen(pat);
+    }
+    return NULL;
+}
+
+/* End of the JSON object opening at '{', bounded by end. */
+static const char *object_end(const char *open, const char *end) {
+    int depth = 0, in_str = 0, esc = 0;
+    for (const char *p = open; p < end; p++) {
+        char c = *p;
+        if (in_str) {
+            if (esc) esc = 0;
+            else if (c == '\\') esc = 1;
+            else if (c == '"') in_str = 0;
+            continue;
+        }
+        if (c == '"') in_str = 1;
+        else if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth == 0) return p + 1;
+        }
+    }
+    return end;
+}
+
+static int parse_hash(const char *start, const char *end, const char *alg,
+                      char *out, size_t out_sz) {
+    char pat[32];
+    const char *h = start;
+    if (snprintf(pat, sizeof pat, "\"%s\"", alg) >= (int)sizeof pat) return 0;
+    while (h < end && (h = strstr(h, pat)) != NULL && h < end) {
+        const char *content = strstr(h, "\"content\"");
+        if (content && content < end)
+            return field_between(content, end, "content", out, out_sz);
+        h += strlen(pat);
+    }
+    return 0;
+}
+
+/* First licenses[] entry: expression, else license.id, else
+ * license.name. Returns 0 when absent (caller keeps NOASSERTION). */
+static int parse_license(const char *start, const char *end,
+                         char *out, size_t out_sz) {
+    const char *licenses = find_value(start, end, "licenses");
+    const char *entry, *entry_end, *lic, *lic_end;
+    if (!licenses || *licenses != '[') return 0;
+    entry = licenses + 1;
+    while (entry < end && (*entry == ' ' || *entry == '\t' ||
+                           *entry == '\n' || *entry == '\r')) entry++;
+    if (entry >= end || *entry != '{') return 0;
+    entry_end = object_end(entry, end);
+    if (entry_end <= entry) return 0;
+    if (field_between(entry, entry_end, "expression", out, out_sz)) return 1;
+    lic = find_value(entry, entry_end, "license");
+    if (lic && *lic == '{') {
+        lic_end = object_end(lic, entry_end);
+        if (field_between(lic, lic_end, "id", out, out_sz)) return 1;
+        if (field_between(lic, lic_end, "name", out, out_sz)) return 1;
+    }
+    return 0;
+}
+
 static int parse_components(const char *path, dcomp_t *out) {
     size_t len = 0;
     char *json = cra_read_file(path, DIFF_CAP, &len);
@@ -70,14 +157,13 @@ static int parse_components(const char *path, dcomp_t *out) {
         end = nextref ? nextref : json + len;
         c = &out[n];
         memset(c, 0, sizeof *c);
+        snprintf(c->license, sizeof c->license, "NOASSERTION");
         if (field_between(ref, end, "name", c->name, sizeof c->name)) {
             field_between(ref, end, "version", c->version, sizeof c->version);
-            const char *sha = strstr(ref, "\"SHA-256\"");
-            if (sha && sha < end) {
-                const char *content = strstr(sha, "\"content\"");
-                if (content && content < end)
-                    field_between(content, end, "content", c->sha256, sizeof c->sha256);
-            }
+            field_between(ref, end, "purl", c->purl, sizeof c->purl);
+            parse_hash(ref, end, "SHA-256", c->sha256, sizeof c->sha256);
+            parse_hash(ref, end, "SHA-512", c->sha512, sizeof c->sha512);
+            parse_license(ref, end, c->license, sizeof c->license);
             n++;
         }
         p = ref + 9;
@@ -111,13 +197,23 @@ static void print_comp(const char *what, const dcomp_t *c) {
     printf("\n");
 }
 
+static void print_field_change(const dcomp_t *c, const char *field,
+                               const char *oldv, const char *newv) {
+    printf("diff: changed %s", c->name);
+    if (c->version[0]) printf(" %s", c->version);
+    printf(" (%s %s -> %s)\n", field,
+           oldv && *oldv ? oldv : "(none)",
+           newv && *newv ? newv : "(none)");
+}
+
 int cmd_diff(int argc, char **argv) {
     const char *a = NULL, *b = NULL;
     int fail = 0;
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--fail-on-findings") == 0) { fail = 1; continue; }
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: cra-kit diff A.cdx.json B.cdx.json [--fail-on-findings]\n");
+            printf("usage: cra-kit diff A.cdx.json B.cdx.json [--fail-on-findings]\n"
+                   "  compares components by name/version, sha256, sha512, purl and license\n");
             return 0;
         }
         if (argv[i][0] == '-') {
@@ -145,14 +241,30 @@ int cmd_diff(int argc, char **argv) {
         if (j < 0) {
             print_comp("removed", &comps_a[i]);
             removed++;
-        } else if (comps_a[i].sha256[0] && comps_b[j].sha256[0] &&
-                   strcmp(comps_a[i].sha256, comps_b[j].sha256) != 0) {
-            printf("diff: changed %s%s%s (sha256 %s -> %s)\n",
-                   comps_a[i].name, comps_a[i].version[0] ? " " : "",
-                   comps_a[i].version, comps_a[i].sha256, comps_b[j].sha256);
-            changed++;
         } else {
-            same++;
+            int fields = 0;
+            if (strcmp(comps_a[i].sha256, comps_b[j].sha256) != 0) {
+                print_field_change(&comps_a[i], "sha256",
+                                   comps_a[i].sha256, comps_b[j].sha256);
+                fields++;
+            }
+            if (strcmp(comps_a[i].sha512, comps_b[j].sha512) != 0) {
+                print_field_change(&comps_a[i], "sha512",
+                                   comps_a[i].sha512, comps_b[j].sha512);
+                fields++;
+            }
+            if (strcmp(comps_a[i].purl, comps_b[j].purl) != 0) {
+                print_field_change(&comps_a[i], "purl",
+                                   comps_a[i].purl, comps_b[j].purl);
+                fields++;
+            }
+            if (strcmp(comps_a[i].license, comps_b[j].license) != 0) {
+                print_field_change(&comps_a[i], "license",
+                                   comps_a[i].license, comps_b[j].license);
+                fields++;
+            }
+            if (fields) changed++;
+            else same++;
         }
     }
     for (int j = 0; j < nb; j++) {

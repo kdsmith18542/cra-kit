@@ -64,7 +64,7 @@ Checks performed:
 2. With `--binary`: SBOM root SHA-256 and SHA-512 match the binary, and the SBOM is not older than the binary.
 3. With `--signature`: same verification and threshold rules as `verify` (exit `4` on failure).
 4. VEX input (`--vex` or `.crakit/vex.jsonl`) must parse. `--vex` accepts CycloneDX VEX (`vulnerabilities[].id` + `analysis.state`) and OpenVEX (`statements[].vulnerability.name` + `status`). Malformed stores fail closed.
-5. With `--vuln`: OSV-style records are evaluated against component name/purl name, optional version from the SBOM or purl, and explicit version lists or `introduced`/`fixed`/`last_affected` ranges. When the OSV package names an ecosystem with a known purl type (deb, apk, rpm, pypi, npm, cargo, golang, maven, nuget, gem, composer, github, generic), the component purl must have that type. Each affected component must be cleared by a VEX entry matching the record id or an alias with a clearing verdict (`not_affected`, `fixed`, `resolved`); otherwise exit `2`. A match with no component version fails closed.
+5. With `--vuln`: OSV-style records are evaluated against component name/purl name, optional version from the SBOM or purl, and explicit version lists or `introduced`/`fixed`/`last_affected` ranges. When the OSV package names an ecosystem with a known purl type (deb, apk, rpm, pypi, npm, cargo, golang, maven, nuget, gem, composer, github, generic), the component purl must have that type. Purl name and version segments are percent-decoded (`+` stays literal; malformed percent escapes fail open to the raw segment) and qualifiers/subpaths are stripped before reading the version. Records with a non-empty `withdrawn` timestamp are counted in the record total but never matched; matched report lines append severity from `severity[]` or `database_specific.severity` when present. Each affected component must be cleared by a VEX entry matching the record id or an alias with a clearing verdict (`not_affected`, `fixed`, `resolved`); otherwise exit `2`. A match with no component version fails closed.
 6. With `--kev`: the snapshot must have a parseable date; older than 30 days warns (fails with `--strict`). If `--vuln` is also supplied, KEV CVEs are resolved through OSV records (only KEV CVEs matching an OSV record id/alias and a component are reported); otherwise a product-name heuristic is used. Uncleared matches exit `2`.
 7. `--strict` additionally requires VEX evidence to be present.
 
@@ -76,10 +76,10 @@ With `--sarif FILE`, the check also writes a SARIF 2.1.0 log (rule ids `CRA-SBOM
 
 Scans source files for crypto API tokens and writes a CycloneDX CBOM with `nistQuantumSecurityLevel`: `0` Shor-vulnerable, `1` Grover-weakened, `2` classical-ok, `3` post-quantum. The output states that token presence is evidence of presence only, not proof of runtime use.
 
-## `cra-kit docs [--force]`
+## `cra-kit docs [--out DIR] [--force]`
 
 Generates `technical-file/` from templates: product description, STRIDE risk assessment, SBOM reference, support-period statement (from `.crakit/config.toml`), RFC 9116 `security.txt`, update procedure, PQC statement. Refuses to overwrite without `--force`.
 
 ## `cra-kit diff A.cdx.json B.cdx.json [--fail-on-findings]`
 
-Compares component name, version and SHA-256 between two CycloneDX SBOMs. Prints sorted `added`, `removed` and `changed` lines and a summary count. With `--fail-on-findings`, exits `2` when differences exist. Unreadable or non-CycloneDX inputs exit `2`.
+Compares component name, version, SHA-256, SHA-512, purl and license (first license expression, id or name, or `NOASSERTION`) between two CycloneDX SBOMs. Prints sorted `added`, `removed` and one deterministic `changed` line per differing field (`sha256`, `sha512`, `purl`, `license`) plus a summary count. With `--fail-on-findings`, exits `2` when differences exist. Unreadable or non-CycloneDX inputs exit `2`.

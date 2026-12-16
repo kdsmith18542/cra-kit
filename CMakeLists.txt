@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(cra-kit VERSION 1.0.0 LANGUAGES C)
 
+include(GNUInstallDirs)
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -8,6 +10,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Hardening (GCC/Clang) — lowercase relro/now required by GNU ld
 add_compile_options(-Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE)
 add_link_options(-Wl,-z,relro,-z,now,-z,noexecstack -pie)
+
+option(CRA_KIT_ENABLE_COVERAGE "Instrument the build for code coverage" OFF)
+if(CRA_KIT_ENABLE_COVERAGE)
+  add_compile_options(--coverage)
+  add_link_options(--coverage)
+endif()
 
 set(SOURCES
   src/main.c
@@ -153,9 +161,40 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME m16_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m16.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m18_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m18.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   if(EXISTS ${CMAKE_SOURCE_DIR}/tests/bench_perf.py)
     add_test(NAME perf_50kloc
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/bench_perf.py
               $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   endif()
 endif()
+
+install(TARGETS cra-kit RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES docs/cra-kit.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
+install(FILES packaging/cra-kit.bash
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/bash-completion/completions
+        RENAME cra-kit)
+install(FILES packaging/_cra-kit
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/zsh/site-functions)
+
+# Packaging: TGZ release archives plus DEB when dpkg-deb is available.
+set(CPACK_PACKAGE_NAME "cra-kit")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_VENDOR "cra-kit")
+set(CPACK_PACKAGE_CONTACT "Keith <grywrm1337@gmail.com>")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+    "Offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSE")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY "cra-kit-${PROJECT_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Keith <grywrm1337@gmail.com>")
+set(CPACK_DEBIAN_PACKAGE_SECTION "devel")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6")
+find_program(DPKG_DEB_EXECUTABLE dpkg-deb)
+if(DPKG_DEB_EXECUTABLE)
+  set(CPACK_GENERATOR "TGZ;DEB")
+else()
+  set(CPACK_GENERATOR "TGZ")
+endif()
+include(CPack)

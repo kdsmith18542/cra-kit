@@ -344,11 +344,55 @@ static const char *prefer_cve(const char *const *ids, int nids) {
 
 /* ---- purl + ecosystem helpers ---- */
 
+static int hex_digit(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Percent-decode src[0..len) into out. '+' is a literal character, never
+ * a space. Malformed %XX escapes (or an encoded NUL) fail open by
+ * copying the raw segment instead of crashing. out is always
+ * NUL-terminated when out_sz > 0. */
+static void purl_decode(const char *src, size_t len, char *out, size_t out_sz) {
+    size_t o = 0, i = 0;
+    int bad = 0;
+    if (!out_sz) return;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '%') {
+            int hi, lo;
+            unsigned char d;
+            if (i + 2 >= len) { bad = 1; break; }
+            hi = hex_digit((unsigned char)src[i + 1]);
+            lo = hex_digit((unsigned char)src[i + 2]);
+            if (hi < 0 || lo < 0) { bad = 1; break; }
+            d = (unsigned char)((hi << 4) | lo);
+            if (d == 0) { bad = 1; break; }
+            if (o + 1 < out_sz) out[o++] = (char)d;
+            i += 3;
+        } else {
+            if (o + 1 < out_sz) out[o++] = (char)c;
+            i++;
+        }
+    }
+    if (bad) {
+        size_t n = len;
+        if (n >= out_sz) n = out_sz - 1;
+        memcpy(out, src, n);
+        out[n] = '\0';
+        return;
+    }
+    out[o] = '\0';
+}
+
 static int purl_parse(const char *purl, char *type, size_t type_sz,
                       char *name, size_t name_sz, char *ver, size_t ver_sz) {
-    const char *p, *slash, *end, *q, *at, *nend, *nstart;
+    const char *p, *slash, *end, *q, *at, *nend, *nstart, *seg;
     size_t tl, nl;
     if (!purl || strncmp(purl, "pkg:", 4) != 0) return 0;
+    if (!type_sz || !name_sz) return 0;
     p = purl + 4;
     slash = strchr(p, '/');
     if (!slash) return 0;
@@ -358,26 +402,28 @@ static int purl_parse(const char *purl, char *type, size_t type_sz,
     type[tl] = '\0';
     p = slash + 1;
     end = p + strlen(p);
+    /* Strip qualifiers ('?') and subpath ('#') before extracting version. */
     q = p;
     while (q < end && *q != '?' && *q != '#') q++;
-    at = memchr(p, '@', (size_t)(q - p));
+    /* The version separator is the last '@' in the final path segment;
+     * a leading '@' with no later separator is a literal scope marker. */
+    seg = p;
+    for (const char *t = p; t < q; t++)
+        if (*t == '/') seg = t + 1;
+    at = NULL;
+    for (const char *t = seg; t < q; t++)
+        if (*t == '@') at = t;
+    if (at == seg) at = NULL;
     nend = at ? at : q;
     nstart = p;
     for (const char *t = p; t < nend; t++)
         if (*t == '/') nstart = t + 1;
     nl = (size_t)(nend - nstart);
-    if (nl >= name_sz) nl = name_sz - 1;
-    memcpy(name, nstart, nl);
-    name[nl] = '\0';
+    purl_decode(nstart, nl, name, name_sz);
     if (ver && ver_sz) {
-        if (at) {
-            size_t vl = (size_t)(q - (at + 1));
-            if (vl >= ver_sz) vl = ver_sz - 1;
-            memcpy(ver, at + 1, vl);
-            ver[vl] = '\0';
-        } else {
-            ver[0] = '\0';
-        }
+        purl_decode(at ? at + 1 : q,
+                    at ? (size_t)(q - (at + 1)) : 0,
+                    ver, ver_sz);
     }
     return 1;
 }
@@ -521,6 +567,44 @@ static void emit_line(vuln_report_fn report, void *ud, int failed, const char *m
     else fputs(msg, stdout);
 }
 
+/* Deterministic severity text for a record: first OSV severity[] entry
+ * with a type/score (formatted TYPE:SCORE, SCORE, or TYPE), else the
+ * database_specific.severity string (e.g. "HIGH"). Returns 1 when text
+ * was produced. */
+static int record_severity(const jp_t *j, int rec, char *out, size_t out_sz) {
+    int sev_arr, ds;
+    if (!out_sz) return 0;
+    out[0] = '\0';
+    sev_arr = jfind(j, rec, "severity");
+    if (sev_arr >= 0 && j->pool[sev_arr].type == J_ARR) {
+        for (int c = j->pool[sev_arr].first; c >= 0; c = j->pool[c].next) {
+            const char *type, *score;
+            if (j->pool[c].type != J_OBJ) continue;
+            type = jstr(j, jfind(j, c, "type"));
+            score = jstr(j, jfind(j, c, "score"));
+            if (!type && !score) continue;
+            if (type && score && *type && *score)
+                snprintf(out, out_sz, "%s:%s", type, score);
+            else if (score && *score)
+                snprintf(out, out_sz, "%s", score);
+            else if (type && *type)
+                snprintf(out, out_sz, "%s", type);
+            else
+                continue;
+            return 1;
+        }
+    }
+    ds = jfind(j, rec, "database_specific");
+    if (ds >= 0 && j->pool[ds].type == J_OBJ) {
+        const char *s = jstr(j, jfind(j, ds, "severity"));
+        if (s && *s) {
+            snprintf(out, out_sz, "%s", s);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void eval_db(const vuln_db_t *db,
                     char names[][200], char versions[][128], char purls[][512],
                     const int *has_version, int ncomp,
@@ -534,10 +618,19 @@ static void eval_db(const vuln_db_t *db,
         const char *ids[32];
         int nids = record_ids(j, rec, ids, 32);
         int affected;
+        const char *withdrawn;
+        char sev[160], sev_suffix[192];
         if (kev_mode && !record_in_filter(ids, nids, filter, nfilter)) continue;
+        /* Withdrawn OSV records are counted in entries but never matched. */
+        withdrawn = jstr(j, jfind(j, rec, "withdrawn"));
+        if (withdrawn && *withdrawn) { (*entries)++; continue; }
         affected = jfind(j, rec, "affected");
         if (affected < 0 || j->pool[affected].type != J_ARR) continue;
         (*entries)++;
+        if (record_severity(j, rec, sev, sizeof sev))
+            snprintf(sev_suffix, sizeof sev_suffix, " [severity: %s]", sev);
+        else
+            sev_suffix[0] = '\0';
         for (int a = j->pool[affected].first; a >= 0; a = j->pool[a].next) {
             int pkg = jfind(j, a, "package");
             const char *pname, *eco;
@@ -546,7 +639,7 @@ static void eval_db(const vuln_db_t *db,
             eco = jstr(j, jfind(j, pkg, "ecosystem"));
             if (!pname) continue;
             for (int i = 0; i < ncomp; i++) {
-                char msg[768], vbuf[128], label[192];
+                char msg[1536], vbuf[128], label[192];
                 const char *ver;
                 int hit;
                 if (!comp_matches_package(names[i], purls[i], pname, eco)) continue;
@@ -567,17 +660,19 @@ static void eval_db(const vuln_db_t *db,
                 if (vex_clears(vex, nvex, ids, nids)) {
                     snprintf(msg, sizeof msg,
                              "check: %s matched component '%s' %s (package '%s') "
-                             "— cleared by VEX\n",
-                             label, names[i], ver ? ver : "(no version)", pname);
+                             "— cleared by VEX%s\n",
+                             label, names[i], ver ? ver : "(no version)", pname,
+                             sev_suffix);
                     emit_line(report, ud, 0, msg);
                 } else {
                     snprintf(msg, sizeof msg,
-                             "check: FAIL — %s %s component '%s' %s (package '%s'): %s\n",
+                             "check: FAIL — %s %s component '%s' %s (package '%s'): %s%s\n",
                              label,
                              kev_mode ? "affects" : "affects",
                              names[i], ver ? ver : "(no version)", pname,
                              ver ? "no clearing VEX triage entry"
-                                 : "no version in SBOM; cannot rule out");
+                                 : "no version in SBOM; cannot rule out",
+                             sev_suffix);
                     emit_line(report, ud, 1, msg);
                     (*failed)++;
                 }

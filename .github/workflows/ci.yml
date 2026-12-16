@@ -18,7 +18,7 @@ jobs:
       - name: format-validator-deps
         run: |
           python3 -m venv /tmp/cra-kit-validate-venv
-          /tmp/cra-kit-validate-venv/bin/pip install --quiet jsonschema spdx-tools
+          /tmp/cra-kit-validate-venv/bin/pip install --quiet -r requirements-ci.txt
       - name: validate-formats
         run: |
           mkdir -p /tmp/cra-kit-formats
@@ -57,3 +57,34 @@ jobs:
           cmp /tmp/cra-kit-repro-out-a/sbom.cdx.json /tmp/cra-kit-repro-out-b/sbom.cdx.json
           sha256sum /tmp/cra-kit-repro-out-a/sbom.spdx.json /tmp/cra-kit-repro-out-b/sbom.spdx.json
           cmp /tmp/cra-kit-repro-out-a/sbom.spdx.json /tmp/cra-kit-repro-out-b/sbom.spdx.json
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install-gcovr
+        run: |
+          set -euo pipefail
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
+          for attempt in 1 2 3; do
+            if timeout 90 sudo apt-get $APT_OPTS update; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "apt-get update failed after 3 attempts" >&2; exit 1; fi
+            sleep $((attempt * 5))
+          done
+          for attempt in 1 2 3; do
+            if sudo env DEBIAN_FRONTEND=noninteractive timeout 180 apt-get $APT_OPTS install -y --no-install-recommends gcovr; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "apt-get install failed after 3 attempts" >&2; exit 1; fi
+            sleep $((attempt * 5))
+          done
+      - name: configure-coverage
+        run: cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCRA_KIT_ENABLE_COVERAGE=ON
+      - name: build-coverage
+        run: cmake --build build -j
+      - name: test-coverage
+        run: ctest --test-dir build --output-on-failure
+      - name: coverage-report
+        run: gcovr -r . --xml coverage.xml --fail-under-line 50
+      - name: upload-coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml

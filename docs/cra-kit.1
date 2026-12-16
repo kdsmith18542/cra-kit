@@ -1,0 +1,296 @@
+.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.0.0" "User Commands"
+.SH NAME
+cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
+.SH SYNOPSIS
+.B cra-kit
+.I command
+.RI [ options ]
+.br
+.B cra-kit
+.BR \-h | \-\-help | help
+.br
+.B cra-kit
+.BR version | \-\-version
+.SH DESCRIPTION
+.B cra-kit
+is a single-binary, offline-first compliance tool for teams shipping C
+firmware. It builds deterministic CycloneDX 1.6 and SPDX 2.3 documents
+from build truth (linker maps, ELF binaries, compilation databases and
+build logs), signs and verifies artifacts, records vulnerability
+triage, and gates releases on SBOM structure, binary binding,
+signatures, VEX, KEV and OSV-style vulnerability data.
+.PP
+The tool makes no network requests. Missing or unreadable evidence is
+reported as a failure or skip, never as a clean result.
+.SH COMMANDS
+.TP
+.B init [\-\-force]
+Create the working skeleton: .crakit/config.toml, vex/ and
+docs/technical-file/README.md. Refuses to overwrite an existing
+config or README without
+.BR \-\-force .
+.TP
+.B keygen [\-\-out key.pem] [\-\-pub pub.pem] [\-\-pq-out pq.pem] [\-\-pq-pub pqpub.pem] [\-\-passphrase-file FILE] [\-\-force]
+Generate an Ed25519 key pair (PKCS#8 private PEM with mode 0600, SPKI
+public PEM). With both
+.B \-\-pq-out
+and
+.BR \-\-pq-pub ,
+also generate an ML-DSA-65 key pair (FIPS 204) using CRA-KIT PEM labels.
+With
+.BR \-\-passphrase-file ,
+private keys are encrypted with Argon2id (16 MiB, 3 passes) and
+XChaCha20-Poly1305 using the first line of the file. Prints the key
+identifier (first 8 bytes of SHA-256 of the public key as 16 hex
+characters). Refuses to overwrite existing key files without
+.BR \-\-force .
+Unencrypted private keys produce a warning.
+.TP
+.B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-cdx OUT] [\-\-spdx OUT]
+Build a build-truth SBOM. At least one of
+.BR \-\-map ,
+.BR \-\-ccdb ,
+.B \-\-build-log
+or
+.B \-\-binary
+is required. GNU ld/LLD linker maps are parsed natively; other map
+formats (ARM armlink/Keil, IAR) use a generic object/archive token scan.
+When map or build-log data is present,
+.B \-\-ccdb
+entries are pruned to linked translation units.
+.B \-\-binary
+is hashed with SHA-256 and SHA-512; an ELF Build-ID is recorded as a
+property, not as a hash. Components are hashed when their object files
+or archive members are locatable; a purl is emitted only for known
+vendored identities, otherwise supplier and license are NOASSERTION.
+.B \-\-cdx
+(default sbom.cdx.json) writes CycloneDX 1.6 JSON;
+.B \-\-spdx
+optionally writes SPDX 2.3 JSON. Output is deterministic when inputs and
+SOURCE_DATE_EPOCH are unchanged.
+.B \-\-key
+is repeatable (up to 8 Ed25519 keys);
+.B \-\-pq-key
+adds an ML-DSA-65 signature and requires at least one
+.BR \-\-key .
+Each signed output FILE gets FILE.sig (detached Ed25519 signature from
+the first key) and FILE.dsse.json (DSSE envelope with one signature per
+key).
+.TP
+.B sign FILE \-\-key PRIVATE.pem [\-\-key PRIVATE2.pem ...] [\-\-pq-key PQ.pem] [\-\-type MIME]
+Sign any file with up to 8 Ed25519 keys and an optional ML-DSA-65 key.
+Writes FILE.sig (detached signature from the first Ed25519 key) and
+FILE.dsse.json (one signature per key, with an algorithm field).
+.B \-\-type
+sets the DSSE payload type; it defaults to
+.B application/vnd.cyclonedx+json
+for *.cdx.json,
+.B application/spdx+json
+for *.spdx.json and
+.B application/octet-stream
+otherwise.
+.TP
+.B verify FILE [\-\-pub KEY_OR_KEYRING] [\-\-pq-pub PQ.pub.pem] [\-\-signature FILE] [\-\-min-signatures N]
+Verify a detached signature (default FILE.sig, hex or base64 Ed25519)
+or a DSSE envelope (auto-detected by a leading '{') against FILE.
+At least one of
+.B \-\-pub
+or
+.B \-\-pq-pub
+is required.
+.B \-\-pub
+may name a PEM public key or a keyring directory of PEM keys; keyring
+revocation is read from revoked.txt or from a DSSE-signed revocation
+list (revoked.json.dsse.json verified with revocation.pub.pem, payload
+type application/vnd.cra-kit.revocation+json). An invalid revocation
+list fails closed. Duplicate signatures count once; revoked signatures
+do not count.
+.B \-\-min-signatures
+(1..64, default 1) sets the threshold of distinct valid non-revoked
+signatures.
+.TP
+.B vex add \-\-cve CVE-YYYY-NNNN+ \-\-verdict {affected,not_affected,fixed,under_investigation} [\-\-justification TEXT] [\-\-component NAME] [\-\-product NAME] [\-\-store FILE]
+Append a triage entry to the append-only JSONL store (default
+.crakit/vex.jsonl). A not_affected verdict requires both
+.B \-\-justification
+and
+.BR \-\-component .
+A malformed existing store is rejected rather than ignored.
+.TP
+.B vex list [\-\-store FILE]
+List stored triage entries sorted by CVE, component, product and verdict.
+.TP
+.B vex export [\-\-out FILE] [\-\-store FILE]
+Export the store as a deterministic CycloneDX 1.6 VEX document (to
+stdout when
+.B \-\-out
+is omitted).
+.TP
+.B check [\-\-sbom FILE] [\-\-binary FILE] [\-\-vex FILE] [\-\-vuln OSV.json] [\-\-kev FILE] [\-\-signature FILE \-\-pub KEY_OR_KEYRING [\-\-pq-pub FILE] [\-\-min-signatures N]] [\-\-sarif OUT.sarif] [\-\-strict]
+Offline CI gate. The SBOM defaults to sbom.cdx.json and may also be
+given positionally. When
+.B \-\-kev
+or
+.B \-\-vuln
+is omitted, .crakit/kev.json and .crakit/vuln.json are used
+automatically when present. Without
+.BR \-\-vex ,
+a non-empty .crakit/vex.jsonl store is used as VEX evidence.
+Checks performed:
+.RS
+.IP 1.
+SBOM exists, is valid JSON, is CycloneDX 1.6, has unique bom-ref
+values, at least one component, and well-formed hashes for known
+algorithms.
+.IP 2.
+With
+.BR \-\-binary ,
+the SBOM root SHA-256 and SHA-512 match the binary and the SBOM is not
+older than the binary.
+.IP 3.
+With
+.BR \-\-signature ,
+signature verification and threshold rules are the same as
+.BR verify ;
+failure exits 4.
+.IP 4.
+VEX input must parse. CycloneDX VEX (vulnerabilities[].id and
+analysis.state) and OpenVEX (statements[].vulnerability.name and
+status) are accepted. Verdicts not_affected, fixed and resolved clear a
+match; affected, exploitable, under_investigation and in_triage do not.
+.IP 5.
+With
+.BR \-\-vuln ,
+OSV-style records (single record, array, or vulns/vulnerabilities
+wrapper) are matched by package name/ecosystem, component purl and
+version. Purl name and version segments are percent-decoded, '+' is
+literal, malformed percent escapes fail open to the raw segment, and
+qualifiers/subpaths are stripped before reading the version. Records
+with a non-empty withdrawn timestamp are counted in the record total
+but never matched. Matched report lines include severity from
+severity[] (CVSS type/score) or database_specific.severity when
+present. Each match must be cleared by a VEX verdict matching the
+record id or alias; an uncleared match exits 2. A component without a
+version fails closed (cannot rule out).
+.IP 6.
+With
+.BR \-\-kev ,
+the snapshot must contain a parseable dateReleased or date; older than
+30 days warns, and fails with
+.BR \-\-strict .
+When
+.B \-\-vuln
+is also supplied, KEV CVEs are resolved through OSV records and
+withdrawn OSV records never flag a KEV CVE; otherwise a
+product/component-name heuristic is used. Uncleared matches exit 2.
+.IP 7.
+.B \-\-strict
+requires VEX evidence to be present.
+.RE
+.IP
+The final PASS line names which evidence was checked and which
+evaluations were skipped. With
+.BR \-\-sarif,
+a SARIF 2.1.0 log is written on every exit path using rule ids
+CRA-SBOM, CRA-SIGNATURE, CRA-VEX, CRA-VULN and CRA-KEV.
+.TP
+.B cbom [\-\-project-root DIR] [\-\-out FILE]
+Scan source and text files under DIR (default .) for cryptographic API
+tokens and write a CycloneDX 1.6 CBOM (default cbom.json) with
+nistQuantumSecurityLevel: 0 Shor-vulnerable, 1 Grover-weakened,
+2 classical-ok, 3 post-quantum. A token scan is evidence of presence,
+not proof of runtime use, and absence of tokens is not proof of
+absence.
+.TP
+.B docs [\-\-out DIR] [\-\-force]
+Generate Technical File templates in DIR (default technical-file):
+product description, STRIDE risk assessment, SBOM reference,
+support-period statement (from .crakit/config.toml), RFC 9116
+security.txt, update procedure and PQC statement. Templates contain
+explicit TODO markers and are not compliance claims. Refuses to
+overwrite existing files without
+.BR \-\-force .
+.TP
+.B diff A.cdx.json B.cdx.json [\-\-fail-on-findings]
+Compare two CycloneDX SBOMs component by component. Components are keyed
+by name and version; a common component is changed when SHA-256,
+SHA-512, purl or license (first license expression, id or name, or
+NOASSERTION) differs. Prints sorted added, removed and one
+deterministic changed line per differing field, followed by a summary.
+.B \-\-fail-on-findings
+exits 2 when differences exist. Unreadable or non-CycloneDX inputs exit
+2.
+.TP
+.B version
+Print the cra-kit version.
+.TP
+.BR \-h ", " \-\-help ", " help
+Print global usage information.
+.SH EXIT STATUS
+.TP
+.B 0
+Success or pass.
+.TP
+.B 2
+Policy failure or invalid evidence: uncleared vulnerability or KEV
+match, malformed or unreadable input, SBOM/binary mismatch, stale
+evidence, refused overwrite, or diff findings with
+.BR \-\-fail-on-findings .
+.TP
+.B 3
+Usage error: unknown command or option, missing required argument, or
+too many arguments (except verify, which reports argument/key failures
+as 4).
+.TP
+.B 4
+Signature verification failure: invalid or missing signature,
+revoked key, threshold not met, or missing/invalid verification
+arguments to verify.
+.SH ENVIRONMENT
+.TP
+.B CRA_KIT_PASSPHRASE
+Passphrase for loading encrypted private keys. Takes precedence over
+CRA_KIT_PASSPHRASE_FILE when non-empty.
+.TP
+.B CRA_KIT_PASSPHRASE_FILE
+Path to a file whose first line (trailing CR/LF stripped) is the
+passphrase for loading encrypted private keys.
+.TP
+.B SOURCE_DATE_EPOCH
+Unix timestamp in seconds (UTC) used as "today" for deterministic
+dates: SPDX creation date, VEX entry dates, docs index date and KEV
+snapshot age assessment.
+.SH FILES
+.TP
+.I .crakit/config.toml
+Project skeleton configuration created by
+.BR init .
+.TP
+.I .crakit/vex.jsonl
+Append-only VEX triage store (JSONL).
+.TP
+.I .crakit/kev.json
+Default KEV snapshot auto-discovered by
+.BR check .
+.TP
+.I .crakit/vuln.json
+Default OSV-style vulnerability data auto-discovered by
+.BR check .
+.TP
+.I revoked.txt
+Legacy keyring revocation list of key identifiers, one per line
+(hash comments allowed).
+.TP
+.I revoked.json.dsse.json
+Signed keyring revocation list verified with revocation.pub.pem.
+.TP
+.I sbom.cdx.json ", " cbom.json ", " technical-file/ ", " key.pem ", " pub.pem
+Default output paths for
+.BR sbom ,
+.BR cbom ,
+.BR docs
+and
+.BR keygen .
+.SH SEE ALSO
+Documentation in the project repository: README.md, CHANGELOG.md and
+the files under docs/.

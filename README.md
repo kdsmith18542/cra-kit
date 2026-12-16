@@ -15,7 +15,7 @@ firmware.elf + firmware.map + compile_commands.json + build.log
 - **VEX**: append-only triage store (`.crakit/vex.jsonl`) and CycloneDX VEX export.
 - **CBOM**: crypto token scan with quantum security levels.
 - **Technical File templates**: product description, STRIDE risk-assessment prompts, support-period statement, RFC 9116 `security.txt`, update procedure, PQC statement.
-- **SBOM diff**: added / removed / changed components between two CycloneDX SBOMs.
+- **SBOM diff**: added / removed / changed components between two CycloneDX SBOMs, comparing SHA-256, SHA-512, purl and license fields.
 - **Zero runtime dependencies**; stripped static builds for x86_64-linux-musl, aarch64-linux-gnu and riscv64-linux-gnu, schema-validated CycloneDX/SPDX output, reproducible builds, provenance attestations, libFuzzer targets and a 50kLOC performance benchmark.
 
 ## Quick start
@@ -39,8 +39,23 @@ cmake --build build
 ./build/cra-kit diff a.cdx.json b.cdx.json --fail-on-findings
 ```
 
+## Install
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+cmake --install build --prefix /usr/local
+```
+
+The install step places the `cra-kit` binary, the `cra-kit(1)` man page
+(`docs/cra-kit.1`) and bash/zsh completions (`packaging/`) under the chosen
+prefix. Running `cpack` in the build directory produces TGZ/DEB packages.
+See `CHANGELOG.md` for release history.
+
 ## Docs
 
+- `CHANGELOG.md` — release history
+- `docs/cra-kit.1` — man page (also installed by `cmake --install`)
 - `docs/01-PRD.md` — product requirements
 - `docs/02-ARCHITECTURE.md` — architecture and data flow
 - `docs/03-FUNCTIONAL-SPEC.md` — CLI contract

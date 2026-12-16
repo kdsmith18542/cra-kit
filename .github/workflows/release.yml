@@ -17,18 +17,31 @@ jobs:
           - name: x86_64-linux-musl
             cc: musl-gcc
             runner: ""
+            packages: "musl-tools file python3 python3-venv"
           - name: aarch64-linux-gnu
             cc: aarch64-linux-gnu-gcc
             runner: "qemu-aarch64"
+            packages: "file gcc-aarch64-linux-gnu qemu-user python3 python3-venv"
           - name: riscv64-linux-gnu
             cc: riscv64-linux-gnu-gcc
             runner: "qemu-riscv64"
+            packages: "file gcc-riscv64-linux-gnu qemu-user python3 python3-venv"
     steps:
       - uses: actions/checkout@v4
       - name: deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools file gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user python3 python3-venv
+          set -euo pipefail
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
+          for attempt in 1 2 3; do
+            if timeout 90 sudo apt-get $APT_OPTS update; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "apt-get update failed after 3 attempts" >&2; exit 1; fi
+            sleep $((attempt * 5))
+          done
+          for attempt in 1 2 3; do
+            if sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get $APT_OPTS install -y --no-install-recommends ${{ matrix.packages }}; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "apt-get install failed after 3 attempts" >&2; exit 1; fi
+            sleep $((attempt * 5))
+          done
       - name: build-static
         run: |
           CC=${{ matrix.cc }} cmake -S . -B build -DCMAKE_C_FLAGS="-static" -DCMAKE_EXE_LINKER_FLAGS="-static -s"
@@ -46,7 +59,7 @@ jobs:
       - name: validate-sbom
         run: |
           python3 -m venv /tmp/cra-kit-validate-venv
-          /tmp/cra-kit-validate-venv/bin/pip install --quiet jsonschema spdx-tools
+          /tmp/cra-kit-validate-venv/bin/pip install --quiet -r requirements-ci.txt
           NAME=${{ matrix.name }}
           /tmp/cra-kit-validate-venv/bin/python tests/validate_formats.py \
             --cdx "dist/sbom.self-${NAME}.cdx.json" \

@@ -1,0 +1,165 @@
+#compdef cra-kit
+# zsh completion for cra-kit
+# Static completion lists; no dynamic command substitution.
+
+_cra-kit() {
+    local -a commands global_opts
+    commands=(
+        'init:Create .crakit skeleton'
+        'keygen:Generate Ed25519 and optional ML-DSA-65 keypairs'
+        'sbom:Build CycloneDX/SPDX SBOM from build truth'
+        'sign:Sign any file (detached + DSSE envelopes)'
+        'verify:Verify detached or DSSE signatures offline'
+        'vex:Vulnerability triage store (add/list/export)'
+        'check:Offline CI gate for SBOM, signature, VEX, KEV and OSV data'
+        'cbom:Scan source for cryptographic tokens and write a CBOM'
+        'docs:Generate Technical File templates'
+        'diff:Compare two CycloneDX SBOMs'
+        'version:Print version'
+        'help:Show global help'
+    )
+    global_opts=(
+        '-h[Show help]' '--help[Show help]' '--version[Print version]'
+    )
+
+    _arguments -C \
+        $global_opts \
+        '1:command:->cmd' \
+        '*::arg:->args'
+
+    case "$state" in
+        cmd)
+            _describe -t commands 'cra-kit command' commands
+            ;;
+        args)
+            case "${words[1]}" in
+                init)
+                    _arguments '--force[Overwrite existing skeleton]' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                keygen)
+                    _arguments \
+                        '--out[Private key output path]:file:_files' \
+                        '--pub[Public key output path]:file:_files' \
+                        '--pq-out[ML-DSA-65 private key path]:file:_files' \
+                        '--pq-pub[ML-DSA-65 public key path]:file:_files' \
+                        '--passphrase-file[Passphrase file for key encryption]:file:_files' \
+                        '--force[Overwrite existing key files]' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                sbom)
+                    _arguments \
+                        '--map[Linker map file]:file:_files' \
+                        '--binary[ELF binary file]:file:_files' \
+                        '--ccdb[compile_commands.json]:file:_files' \
+                        '--build-log[Build log file]:file:_files' \
+                        '*--key[Ed25519 private key (repeatable)]:file:_files' \
+                        '--pq-key[ML-DSA-65 private key]:file:_files' \
+                        '--cdx[CycloneDX output file]:file:_files' \
+                        '--spdx[SPDX output file]:file:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                sign)
+                    _arguments \
+                        '*--key[Ed25519 private key (repeatable)]:file:_files' \
+                        '--pq-key[ML-DSA-65 private key]:file:_files' \
+                        '--type[DSSE payload MIME type]:MIME type:' \
+                        '1:file:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                verify)
+                    _arguments \
+                        '--pub[Public key PEM or keyring directory]:file:_files' \
+                        '--pq-pub[ML-DSA-65 public key]:file:_files' \
+                        '--signature[Signature file]:file:_files' \
+                        '--min-signatures[Minimum valid signatures]:N:' \
+                        '1:file:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                vex)
+                    local -a vex_cmds
+                    vex_cmds=(
+                        'add:Append a triage entry'
+                        'list:List triage entries'
+                        'export:Export CycloneDX VEX'
+                    )
+                    _arguments \
+                        '--store[VEX store file]:file:_files' \
+                        '-h[Show help]' '--help[Show help]' \
+                        '1:subcommand:->vexcmd' \
+                        '*::vexarg:->vexargs'
+                    case "$state" in
+                        vexcmd)
+                            _describe -t vex_cmds 'vex subcommand' vex_cmds
+                            ;;
+                        vexargs)
+                            case "${words[1]}" in
+                                add)
+                                    _arguments \
+                                        '--cve[CVE identifier]:CVE:' \
+                                        '--verdict[Verdict]:verdict:(affected not_affected fixed under_investigation)' \
+                                        '--justification[Justification text]:text:' \
+                                        '--component[Component name]:name:' \
+                                        '--product[Product name]:name:' \
+                                        '--store[VEX store file]:file:_files' \
+                                        '-h[Show help]' '--help[Show help]'
+                                    ;;
+                                list)
+                                    _arguments \
+                                        '--store[VEX store file]:file:_files' \
+                                        '-h[Show help]' '--help[Show help]'
+                                    ;;
+                                export)
+                                    _arguments \
+                                        '--out[VEX output file]:file:_files' \
+                                        '--store[VEX store file]:file:_files' \
+                                        '-h[Show help]' '--help[Show help]'
+                                    ;;
+                            esac
+                            ;;
+                    esac
+                    ;;
+                check)
+                    _arguments \
+                        '--sbom[SBOM file or positional path]:file:_files' \
+                        '--binary[Firmware binary]:file:_files' \
+                        '--vex[VEX file]:file:_files' \
+                        '--vuln[OSV-style vulnerability file]:file:_files' \
+                        '--kev[KEV snapshot file]:file:_files' \
+                        '--signature[Signature file]:file:_files' \
+                        '--pub[Public key PEM or keyring directory]:file:_files' \
+                        '--pq-pub[ML-DSA-65 public key]:file:_files' \
+                        '--min-signatures[Minimum valid signatures]:N:' \
+                        '--sarif[SARIF output file]:file:_files' \
+                        '--strict[Require VEX evidence]' \
+                        '1:SBOM file:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                cbom)
+                    _arguments \
+                        '--project-root[Project root directory]:dir:_files -/' \
+                        '--out[CBOM output file]:file:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                docs)
+                    _arguments \
+                        '--out[Output directory]:dir:_files -/' \
+                        '--force[Overwrite existing templates]' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                diff)
+                    _arguments \
+                        '--fail-on-findings[Exit 2 when differences exist]' \
+                        '1:first SBOM:_files' \
+                        '2:second SBOM:_files' \
+                        '-h[Show help]' '--help[Show help]'
+                    ;;
+                version|help)
+                    _arguments '-h[Show help]' '--help[Show help]'
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+compdef _cra-kit cra-kit
