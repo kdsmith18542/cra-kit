@@ -1,0 +1,4 @@
+Archive member included to satisfy reference by file (symbol)
+libfoo.a(bar.o)     /very/long/path/with spaces/build/x.o (sym)
+ .text 0x0 0x10 a.o
+ .text 0x10 0x10 libx.a(member with space.o)
