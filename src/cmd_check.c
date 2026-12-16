@@ -16,6 +16,9 @@
  *  - --kev: snapshot age check (>30d warn, --strict fail) and content
  *    matching against components; uncleared match = exit 2
  *  - --strict: requires VEX evidence to be present
+ *  - --policy FILE / .crakit/policy.toml: optional CI policy rules
+ *    (evidence requirements, KEV max age, allowed/denied licenses);
+ *    policy failures are reported under SARIF rule CRA-POLICY, exit 2
  *  - --sarif FILE: writes SARIF 2.1.0 results (atexit, all paths)
  *
  * Exit codes: 0 pass, 2 policy fail, 3 usage, 4 verify fail.
@@ -33,6 +36,7 @@
 #include "keys.h"
 #include "util.h"
 #include "vuln.h"
+#include "policy.h"
 
 #define CHECK_CAP (64u * 1024u * 1024u)
 #define MAX_COMPONENTS 8192
@@ -503,10 +507,366 @@ static void kev_check(const char *kjson, char names[][200], int nnames,
     *out_failed = failed;
 }
 
+/* ---- policy license evaluation (CycloneDX component licenses) ---- */
+
+#define LIC_MAX_ENTRIES 64
+#define LIC_BUF CRA_POLICY_STR_MAX
+
+typedef struct { const char *p; } lj_t;
+
+static void lj_ws(lj_t *j) {
+    while (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')
+        j->p++;
+}
+
+static int lj_hex4(const char *s, unsigned *out) {
+    unsigned v = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned char c = (unsigned char)s[i];
+        unsigned d;
+        if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A' + 10);
+        else return -1;
+        v = (v << 4) | d;
+    }
+    *out = v;
+    return 0;
+}
+
+static void lj_put(char *out, size_t out_sz, size_t *w, char c, int *trunc) {
+    if (!out) return;
+    if (*w + 1 < out_sz) out[(*w)++] = c;
+    else if (trunc) *trunc = 1;
+}
+
+static int lj_str(lj_t *j, char *out, size_t out_sz, int *truncated) {
+    size_t w = 0;
+    if (*j->p != '"') return -1;
+    if (truncated) *truncated = 0;
+    if (out && out_sz) out[0] = '\0';
+    j->p++;
+    while (*j->p && *j->p != '"') {
+        unsigned char c = (unsigned char)*j->p;
+        if (c < 0x20) return -1;
+        if (c == '\\') {
+            char e = *++j->p;
+            if (e == 'u') {
+                unsigned cp;
+                if (lj_hex4(j->p + 1, &cp) != 0) return -1;
+                j->p += 5;
+                if (cp < 0x80) {
+                    lj_put(out, out_sz, &w, (char)cp, truncated);
+                } else if (cp < 0x800) {
+                    lj_put(out, out_sz, &w, (char)(0xC0 | (cp >> 6)), truncated);
+                    lj_put(out, out_sz, &w, (char)(0x80 | (cp & 0x3F)), truncated);
+                } else {
+                    lj_put(out, out_sz, &w, (char)(0xE0 | (cp >> 12)), truncated);
+                    lj_put(out, out_sz, &w, (char)(0x80 | ((cp >> 6) & 0x3F)), truncated);
+                    lj_put(out, out_sz, &w, (char)(0x80 | (cp & 0x3F)), truncated);
+                }
+                continue;
+            }
+            char ch;
+            switch (e) {
+            case '"': ch = '"'; break;
+            case '\\': ch = '\\'; break;
+            case '/': ch = '/'; break;
+            case 'b': ch = '\b'; break;
+            case 'f': ch = '\f'; break;
+            case 'n': ch = '\n'; break;
+            case 'r': ch = '\r'; break;
+            case 't': ch = '\t'; break;
+            default: return -1;
+            }
+            j->p++;
+            lj_put(out, out_sz, &w, ch, truncated);
+            continue;
+        }
+        j->p++;
+        lj_put(out, out_sz, &w, (char)c, truncated);
+    }
+    if (*j->p != '"') return -1;
+    j->p++;
+    if (out && out_sz) out[w] = '\0';
+    return 0;
+}
+
+static int lj_skip(lj_t *j, int depth) {
+    if (depth > 100) return -1;
+    lj_ws(j);
+    char c = *j->p;
+    if (c == '"') return lj_str(j, NULL, 0, NULL);
+    if (c == '{') {
+        j->p++; lj_ws(j);
+        if (*j->p == '}') { j->p++; return 0; }
+        for (;;) {
+            lj_ws(j);
+            if (lj_str(j, NULL, 0, NULL) != 0) return -1;
+            lj_ws(j);
+            if (*j->p != ':') return -1;
+            j->p++;
+            if (lj_skip(j, depth + 1) != 0) return -1;
+            lj_ws(j);
+            if (*j->p == ',') { j->p++; continue; }
+            if (*j->p == '}') { j->p++; return 0; }
+            return -1;
+        }
+    }
+    if (c == '[') {
+        j->p++; lj_ws(j);
+        if (*j->p == ']') { j->p++; return 0; }
+        for (;;) {
+            if (lj_skip(j, depth + 1) != 0) return -1;
+            lj_ws(j);
+            if (*j->p == ',') { j->p++; continue; }
+            if (*j->p == ']') { j->p++; return 0; }
+            return -1;
+        }
+    }
+    if (strncmp(j->p, "true", 4) == 0) { j->p += 4; return 0; }
+    if (strncmp(j->p, "false", 5) == 0) { j->p += 5; return 0; }
+    if (strncmp(j->p, "null", 4) == 0) { j->p += 4; return 0; }
+    if (c == '-' || isdigit((unsigned char)c)) {
+        if (*j->p == '-') j->p++;
+        if (!isdigit((unsigned char)*j->p)) return -1;
+        while (isdigit((unsigned char)*j->p)) j->p++;
+        if (*j->p == '.') {
+            j->p++;
+            if (!isdigit((unsigned char)*j->p)) return -1;
+            while (isdigit((unsigned char)*j->p)) j->p++;
+        }
+        if (*j->p == 'e' || *j->p == 'E') {
+            j->p++;
+            if (*j->p == '+' || *j->p == '-') j->p++;
+            if (!isdigit((unsigned char)*j->p)) return -1;
+            while (isdigit((unsigned char)*j->p)) j->p++;
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static void lic_add(char vals[][LIC_BUF], int bad[], int *n, int *overflow,
+                    const char *v, int truncated) {
+    if (*n >= LIC_MAX_ENTRIES) { *overflow = 1; return; }
+    snprintf(vals[*n], LIC_BUF, "%s", v);
+    bad[*n] = truncated;
+    (*n)++;
+}
+
+/* Parse one CycloneDX license choice object:
+ *   {"license":{"name":"X"}} | {"license":{"id":"MIT"}} |
+ *   {"expression":"MIT OR Apache-2.0"} */
+static int lic_parse_choice(lj_t *j, char vals[][LIC_BUF], int bad[],
+                            int *n, int *overflow) {
+    char expr[LIC_BUF] = "", lid[LIC_BUF] = "", lname[LIC_BUF] = "";
+    int has_expr = 0, expr_bad = 0;
+    int has_lid = 0, lid_bad = 0, has_lname = 0, lname_bad = 0;
+
+    lj_ws(j);
+    if (*j->p != '{') return -1;
+    j->p++; lj_ws(j);
+    if (*j->p == '}') { j->p++; return 0; }
+    for (;;) {
+        char key[64];
+        int ktr = 0;
+        lj_ws(j);
+        if (lj_str(j, key, sizeof key, &ktr) != 0) return -1;
+        lj_ws(j);
+        if (*j->p != ':') return -1;
+        j->p++;
+        lj_ws(j);
+        if (!ktr && strcmp(key, "expression") == 0 && *j->p == '"') {
+            if (lj_str(j, expr, sizeof expr, &expr_bad) != 0) return -1;
+            has_expr = 1;
+        } else if (!ktr && strcmp(key, "license") == 0 && *j->p == '{') {
+            j->p++; lj_ws(j);
+            if (*j->p == '}') {
+                j->p++;
+            } else {
+                for (;;) {
+                    char lkey[64];
+                    int lktr = 0;
+                    lj_ws(j);
+                    if (lj_str(j, lkey, sizeof lkey, &lktr) != 0) return -1;
+                    lj_ws(j);
+                    if (*j->p != ':') return -1;
+                    j->p++;
+                    lj_ws(j);
+                    if (!lktr && strcmp(lkey, "id") == 0 && *j->p == '"') {
+                        if (lj_str(j, lid, sizeof lid, &lid_bad) != 0) return -1;
+                        has_lid = 1;
+                    } else if (!lktr && strcmp(lkey, "name") == 0 && *j->p == '"') {
+                        if (lj_str(j, lname, sizeof lname, &lname_bad) != 0)
+                            return -1;
+                        has_lname = 1;
+                    } else {
+                        if (lj_skip(j, 0) != 0) return -1;
+                    }
+                    lj_ws(j);
+                    if (*j->p == ',') { j->p++; continue; }
+                    if (*j->p == '}') { j->p++; break; }
+                    return -1;
+                }
+            }
+        } else {
+            if (lj_skip(j, 0) != 0) return -1;
+        }
+        lj_ws(j);
+        if (*j->p == ',') { j->p++; continue; }
+        if (*j->p == '}') { j->p++; break; }
+        return -1;
+    }
+    if (has_expr) lic_add(vals, bad, n, overflow, expr, expr_bad);
+    if (has_lid) lic_add(vals, bad, n, overflow, lid, lid_bad);
+    if (has_lname) lic_add(vals, bad, n, overflow, lname, lname_bad);
+    return 0;
+}
+
+static int lic_parse_array(lj_t *j, char vals[][LIC_BUF], int bad[],
+                           int *n, int *overflow) {
+    lj_ws(j);
+    if (*j->p != '[') return -1;
+    j->p++; lj_ws(j);
+    if (*j->p == ']') { j->p++; return 0; }
+    for (;;) {
+        if (lic_parse_choice(j, vals, bad, n, overflow) != 0) return -1;
+        lj_ws(j);
+        if (*j->p == ',') { j->p++; continue; }
+        if (*j->p == ']') { j->p++; return 0; }
+        return -1;
+    }
+}
+
+static int pol_list_has(const char (*list)[CRA_POLICY_STR_MAX], int n,
+                        const char *v) {
+    for (int i = 0; i < n; i++)
+        if (strcmp(list[i], v) == 0) return 1;
+    return 0;
+}
+
+static int lic_check_component(lj_t *j, const cra_policy_t *pol, int *nviol) {
+    char name[200] = "";
+    int has_name = 0;
+    char vals[LIC_MAX_ENTRIES][LIC_BUF];
+    int bad[LIC_MAX_ENTRIES];
+    int nlic = 0, overflow = 0;
+
+    lj_ws(j);
+    if (*j->p != '{') return -1;
+    j->p++; lj_ws(j);
+    if (*j->p == '}') {
+        j->p++;
+    } else {
+        for (;;) {
+            char key[64];
+            int ktr = 0;
+            lj_ws(j);
+            if (lj_str(j, key, sizeof key, &ktr) != 0) return -1;
+            lj_ws(j);
+            if (*j->p != ':') return -1;
+            j->p++;
+            lj_ws(j);
+            if (!ktr && strcmp(key, "name") == 0 && *j->p == '"') {
+                if (lj_str(j, name, sizeof name, NULL) != 0) return -1;
+                has_name = 1;
+            } else if (!ktr && strcmp(key, "licenses") == 0 && *j->p == '[') {
+                if (lic_parse_array(j, vals, bad, &nlic, &overflow) != 0)
+                    return -1;
+            } else {
+                if (lj_skip(j, 0) != 0) return -1;
+            }
+            lj_ws(j);
+            if (*j->p == ',') { j->p++; continue; }
+            if (*j->p == '}') { j->p++; break; }
+            return -1;
+        }
+    }
+
+    const char *disp = (has_name && name[0]) ? name : "(unnamed)";
+    if (overflow) {
+        sf_fail("CRA-POLICY", "check: FAIL — policy: component '%s' has too "
+                "many license entries\n", disp);
+        (*nviol)++;
+    }
+    int count = nlic > 0 ? nlic : 1;
+    for (int i = 0; i < count; i++) {
+        const char *v = nlic > 0 ? vals[i] : "NOASSERTION";
+        int is_bad = nlic > 0 ? bad[i] : 0;
+        if (pol->has_allowed_licenses) {
+            if (is_bad ||
+                !pol_list_has(pol->allowed_licenses, pol->n_allowed_licenses, v)) {
+                sf_fail("CRA-POLICY", "check: FAIL — policy: component '%s' "
+                        "license '%s' is not allowed\n", disp, v);
+                (*nviol)++;
+            }
+        }
+        if (pol->has_denied_licenses && !is_bad &&
+            pol_list_has(pol->denied_licenses, pol->n_denied_licenses, v)) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy: component '%s' "
+                    "license '%s' is denied\n", disp, v);
+            (*nviol)++;
+        }
+    }
+    return 0;
+}
+
+/* Scan top-level "components" array and report license policy violations.
+ * Returns 0 on success (even with violations), -1 if the SBOM shape cannot
+ * be traversed (fail closed). */
+static int policy_license_scan(const char *json, const cra_policy_t *pol,
+                               int *nviol) {
+    lj_t j = {json};
+    char key[64];
+    int ktr = 0, found = 0;
+
+    lj_ws(&j);
+    if (*j.p != '{') return -1;
+    j.p++; lj_ws(&j);
+    if (*j.p == '}') return -1;
+    for (;;) {
+        lj_ws(&j);
+        if (lj_str(&j, key, sizeof key, &ktr) != 0) return -1;
+        lj_ws(&j);
+        if (*j.p != ':') return -1;
+        j.p++;
+        lj_ws(&j);
+        if (!ktr && strcmp(key, "components") == 0 && *j.p == '[') {
+            found = 1;
+            j.p++; lj_ws(&j);
+            if (*j.p == ']') {
+                j.p++;
+            } else {
+                for (;;) {
+                    if (lic_check_component(&j, pol, nviol) != 0) return -1;
+                    lj_ws(&j);
+                    if (*j.p == ',') { j.p++; continue; }
+                    if (*j.p == ']') { j.p++; break; }
+                    return -1;
+                }
+            }
+        } else {
+            if (lj_skip(&j, 0) != 0) return -1;
+        }
+        lj_ws(&j);
+        if (*j.p == ',') { j.p++; continue; }
+        if (*j.p == '}') { j.p++; break; }
+        return -1;
+    }
+    lj_ws(&j);
+    if (*j.p != '\0') return -1;
+    return found ? 0 : -1;
+}
+
 int cmd_check(int argc, char **argv) {
     const char *sbom = "sbom.cdx.json";
     const char *binary = NULL, *vex = NULL, *kev = NULL, *vuln = NULL, *sarif = NULL;
     const char *signature = NULL, *pub = NULL, *pqpub = NULL;
+    const char *policy_arg = NULL;
+    static cra_policy_t policy;
+    int policy_loaded = 0;
+    const char *policy_name = NULL;
     int strict = 0, min_sigs = 1;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
@@ -535,13 +895,14 @@ int cmd_check(int argc, char **argv) {
         else if (strcmp(a, "--signature") == 0) dst = &signature;
         else if (strcmp(a, "--pub") == 0) dst = &pub;
         else if (strcmp(a, "--pq-pub") == 0) dst = &pqpub;
+        else if (strcmp(a, "--policy") == 0) dst = &policy_arg;
         else if (strcmp(a, "--strict") == 0) { strict = 1; continue; }
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit check [--sbom FILE] [--binary FILE] [--vex FILE] "
                    "[--vuln OSV.json] [--kev FILE]\n"
                    "                       [--signature FILE --pub FILE|KEYRING "
                    "[--pq-pub FILE] [--min-signatures N]]\n"
-                   "                       [--sarif OUT.sarif] [--strict]\n");
+                   "                       [--policy FILE] [--sarif OUT.sarif] [--strict]\n");
             return 0;
         } else if (a[0] != '-') {
             sbom = a; /* positional SBOM path */
@@ -573,6 +934,50 @@ int cmd_check(int argc, char **argv) {
         if (!g_sf.registered) {
             atexit(sf_write);
             g_sf.registered = 1;
+        }
+    }
+    /* Policy: explicit --policy FILE, or auto-discover .crakit/policy.toml.
+       Missing explicit file or malformed policy fails closed. */
+    if (!policy_arg) {
+        struct stat pst;
+        if (stat(".crakit/policy.toml", &pst) == 0)
+            policy_arg = ".crakit/policy.toml";
+    }
+    if (policy_arg) {
+        char perr[256] = "";
+        memset(&policy, 0, sizeof policy);
+        if (cra_policy_load(policy_arg, &policy, perr, sizeof perr) != 0) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy %s: %s\n", policy_arg, perr);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        policy_loaded = 1;
+        policy_name = policy_arg;
+    }
+    if (policy_loaded) {
+        int need_sig = (policy.has_require_signature && policy.require_signature) ||
+                       (policy.has_min_signatures && policy.min_signatures > 1);
+        if (need_sig && !signature) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy %s requires a signature "
+                    "(--signature with --pub/--pq-pub)\n", policy_name);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        if (policy.has_min_signatures && policy.min_signatures > min_sigs)
+            min_sigs = policy.min_signatures;
+        if (policy.has_require_binary && policy.require_binary && !binary) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy %s requires --binary\n",
+                    policy_name);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        if (policy.has_require_vulnerability_scan &&
+            policy.require_vulnerability_scan && !vuln) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy %s requires vulnerability "
+                    "scan evidence (--vuln FILE or .crakit/vuln.json)\n", policy_name);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        if (policy.has_require_kev && policy.require_kev && !kev) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy %s requires KEV evidence "
+                    "(--kev FILE or .crakit/kev.json)\n", policy_name);
+            return CRA_EXIT_POLICY_FAIL;
         }
     }
 
@@ -758,12 +1163,33 @@ int cmd_check(int argc, char **argv) {
             if (lines > 0) { vex = ".crakit/vex.jsonl"; vex_from_store = 1; }
         }
     }
+    if (policy_loaded && policy.has_require_vex && policy.require_vex && !vex) {
+        sf_fail("CRA-POLICY", "check: FAIL — policy %s requires VEX evidence "
+                "(--vex FILE or non-empty .crakit/vex.jsonl)\n", policy_name);
+        free(json);
+        return CRA_EXIT_POLICY_FAIL;
+    }
 
     /* Component list (name, optional version, purl) used for matching. */
     static char comp_names[512][200], comp_versions[512][128], comp_purls[512][512];
     static int comp_has_version[512];
     int ncomp = collect_components(json, comp_names, comp_versions, comp_purls,
                                    comp_has_version, 512);
+
+    if (policy_loaded &&
+        (policy.has_allowed_licenses || policy.has_denied_licenses)) {
+        int lviol = 0;
+        if (policy_license_scan(json, &policy, &lviol) != 0) {
+            sf_fail("CRA-POLICY", "check: FAIL — policy %s: cannot parse SBOM "
+                    "component licenses\n", policy_name);
+            free(json);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        if (lviol > 0) {
+            free(json);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+    }
 
     /* KEV snapshot staleness + content matching. Snapshot format: CISA
        KEV JSON (dateReleased + vulnerabilities[].cveID/product) or
@@ -793,6 +1219,15 @@ int cmd_check(int argc, char **argv) {
         kev_age = cra_days_between(kdate, today);
         if (kev_age < 0) {
             sf_fail("CRA-KEV", "check: FAIL — KEV snapshot date %s unparseable\n", kdate);
+            free(kjson); free(json);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        int policy_stale = policy_loaded && policy.has_max_kev_age_days &&
+                           kev_age > policy.max_kev_age_days;
+        int strict_stale = strict && kev_age > 30;
+        if (policy_stale && (!strict_stale || policy.max_kev_age_days < 30)) {
+            sf_fail("CRA-POLICY", "check: FAIL — KEV snapshot is %ld days old "
+                    "(policy max %d days)\n", kev_age, policy.max_kev_age_days);
             free(kjson); free(json);
             return CRA_EXIT_POLICY_FAIL;
         }
@@ -857,6 +1292,10 @@ int cmd_check(int argc, char **argv) {
     if (vuln)
         snprintf(vuln_note, sizeof vuln_note, ", vuln-db: %d records, %d matched",
                  vuln_entries, vuln_matched);
+    char policy_note[256] = "";
+    if (policy_loaded)
+        snprintf(policy_note, sizeof policy_note, ", policy %s passed",
+                 policy_name);
     int eval_done = (kev || vuln);
 
     if (!vex) {
@@ -866,21 +1305,21 @@ int cmd_check(int argc, char **argv) {
             return CRA_EXIT_POLICY_FAIL;
         }
         sf_note("CRA-VULN", "vulnerability reachability not evaluated (no VEX supplied)");
-        printf("check: PASS (structural gate only: %d bom-refs, %d hashes validated%s%s%s%s) "
+        printf("check: PASS (structural gate only: %d bom-refs, %d hashes validated%s%s%s%s%s) "
                "— skip: vulnerability reachability not evaluated (no VEX supplied%s); "
                "this is not a 'clean' verdict\n",
                nrefs, nhashes, binary ? ", binary hash bound" : "",
-               sig_note, kev_note, vuln_note,
+               sig_note, kev_note, vuln_note, policy_note,
                eval_done ? "" : " and no --kev/--vuln");
         return CRA_EXIT_PASS;
     }
     if (!eval_done)
         sf_note("CRA-VULN", "reachable-CVE evaluation against KEV/vuln DB not performed (no --kev/--vuln supplied)");
-    printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s%s%s%s%s) "
+    printf("check: PASS (structural gate: %d bom-refs, %d hashes validated, VEX parses%s%s%s%s%s%s) "
            "— %s\n",
            nrefs, nhashes, binary ? ", binary hash bound" : "",
            vex_from_store ? ", VEX from .crakit/vex.jsonl" : "",
-           sig_note, kev_note, vuln_note,
+           sig_note, kev_note, vuln_note, policy_note,
            eval_done ? "matched vulnerability records cleared by VEX or none matched"
                      : "skip: reachable-CVE evaluation against KEV/vuln DB not performed "
                        "(no --kev/--vuln supplied)");

@@ -33,6 +33,7 @@ set(SOURCES
   src/keys.c
   src/mldsa.c
   src/vuln.c
+  src/policy.c
   vendor/monocypher/monocypher.c
   vendor/monocypher/monocypher-ed25519.c
   vendor/pqclean/ml-dsa-65/ntt.c
@@ -148,6 +149,9 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m13_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m13.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m16_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m16.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   if(EXISTS ${CMAKE_SOURCE_DIR}/tests/bench_perf.py)
     add_test(NAME perf_50kloc
