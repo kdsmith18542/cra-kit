@@ -9,10 +9,10 @@ void print_usage(void) {
     printf("  cra-kit <command> [options]\n");
     printf("\nCommands:\n");
     printf("  init     Create .crakit/ skeleton\n");
-    printf("  sbom     Build SBOM from map/binary/ccdb [--key key.pem to sign]\n");
+    printf("  sbom     Build SBOM from map/binary/ccdb [--key key.pem] [--spdx file]\n");
     printf("  vex      Triage (add/list/export)\n");
     printf("  check    CI gate: structural + signature + KEV/VEX triage\n");
-    printf("  verify   Verify SBOM signature offline (Ed25519)\n");
+    printf("  verify   Verify SBOM signature offline (Ed25519 detached or DSSE) [--pub pub.pem]\n");
     printf("  keygen   Generate Ed25519 keypair (PKCS#8/SPKI PEM)\n");
     printf("  docs     Generate technical-file/ skeleton\n");
     printf("  cbom     Crypto inventory scan\n");

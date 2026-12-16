@@ -53,25 +53,15 @@ int cmd_verify(int argc, char **argv) {
         printf("verify: FAIL — cannot read %s\n", file);
         return CRA_EXIT_VERIFY_FAIL;
     }
-    uint8_t pk[32], sig[64];
-    if (cra_key_load_public(pub, pk) != 0) {
-        printf("verify: FAIL — cannot load Ed25519 public key %s\n", pub);
+    char keyid[17] = "";
+    if (cra_sig_verify_bytes(sigpath, pub, (const uint8_t *)data, len,
+                             keyid, sizeof keyid) != 0) {
+        printf("verify: FAIL — signature does not verify for %s "
+               "(detached hex/base64 or DSSE envelope; key or sig mismatch)\n", file);
         free(data);
         return CRA_EXIT_VERIFY_FAIL;
     }
-    if (cra_sig_load(sigpath, sig) != 0) {
-        printf("verify: FAIL — cannot load signature %s (expected 64-byte Ed25519 sig as hex or base64)\n", sigpath);
-        free(data);
-        return CRA_EXIT_VERIFY_FAIL;
-    }
-    int rc = cra_ed25519_verify((const uint8_t *)data, len, pk, sig);
     free(data);
-    if (rc != 0) {
-        printf("verify: FAIL — invalid Ed25519 signature for %s\n", file);
-        return CRA_EXIT_VERIFY_FAIL;
-    }
-    char keyid[17];
-    cra_keyid_hex(pk, keyid);
     printf("verify: OK — %s signed by Ed25519 key %s\n", file, keyid);
     return CRA_EXIT_PASS;
 }

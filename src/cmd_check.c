@@ -432,24 +432,13 @@ int cmd_check(int argc, char **argv) {
     int sig_verified = 0;
     char sig_keyid[17] = "";
     if (signature && pub) {
-        uint8_t pk[32], sig[64];
-        if (cra_key_load_public(pub, pk) != 0) {
-            printf("check: FAIL — cannot load public key %s (signature not verified)\n", pub);
-            free(json);
-            return CRA_EXIT_VERIFY_FAIL;
-        }
-        if (cra_sig_load(signature, sig) != 0) {
-            printf("check: FAIL — cannot load signature %s (signature not verified)\n", signature);
-            free(json);
-            return CRA_EXIT_VERIFY_FAIL;
-        }
-        if (cra_ed25519_verify((const uint8_t *)json, sbom_len, pk, sig) != 0) {
+        if (cra_sig_verify_bytes(signature, pub, (const uint8_t *)json, sbom_len,
+                                 sig_keyid, sizeof sig_keyid) != 0) {
             printf("check: FAIL — Ed25519 signature verification failed for %s\n", sbom);
             free(json);
             return CRA_EXIT_VERIFY_FAIL;
         }
         sig_verified = 1;
-        cra_keyid_hex(pk, sig_keyid);
         printf("check: signature verified (Ed25519 key %s)\n", sig_keyid);
     }
     if (!json_valid(json)) {
