@@ -10,8 +10,15 @@
 #include <unistd.h>
 #include "vuln.h"
 
+static int silenced = 0;
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size > 256 * 1024) return 0;
+    if (!silenced) {
+        FILE *devnull = freopen("/dev/null", "w", stdout);
+        (void)devnull;
+        silenced = 1;
+    }
     char path[] = "/tmp/cra-vuln-XXXXXX";
     int fd = mkstemp(path);
     if (fd < 0) return 0;
