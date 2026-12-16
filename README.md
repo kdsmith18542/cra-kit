@@ -4,18 +4,15 @@ Single-binary, offline-first compliance sidecar for small teams shipping C on MC
 
 > `firmware.elf + .map + build.log` → `sbom.cdx.json + vex.json + cbom.json + sigs`
 
-Status: **M3 (VEX + CBOM + docs)** — M2 build-truth SBOM (GNU/LLD map
-parsing with GC-sections pruning, `compile_commands.json` + build-log
-ingest, deterministic CycloneDX 1.6, SHA-256/512 hashing,
-vendored-identity purls, unknown identity stays `NOASSERTION`) plus:
-`vex add/list/export` (append-only JSONL store at `.crakit/vex.jsonl`,
-CycloneDX VEX export, malformed store fails closed), `cbom` crypto
-token scan with quantum levels (evidence of presence, not proof of
-use/absence), `docs` Technical File skeleton (TODO templates, never
-fabricated claims, no overwrite without `--force`), and `check`
-consuming the VEX store + KEV snapshot staleness (>30d warn,
-`--strict` fail). Still stubbed, failing closed: `verify`/signing.
-See `docs/06-PLAN.md`.
+Status: **M4 (Ed25519 sign/verify + KEV matching)** — build-truth SBOM
+(GNU/LLD map parsing, ccdb + build-log ingest, deterministic CycloneDX
+1.6, SHA-256/512, vendored-identity purls), VEX store + CycloneDX VEX
+export, CBOM crypto token scan, docs templates, `keygen` (Ed25519
+PKCS#8/SPKI PEM), `sbom --key` detached signatures, offline `verify`,
+`check` with signature verification and KEV-content matching against
+VEX triage (uncleared KEV match fails closed, exit 2). No external
+runtime dependencies; Ed25519 + SHA-2 implemented in-tree (not yet
+externally audited — see `docs/08-CRYPTO-REVIEW.md`).
 
 ## Quick start
 
@@ -23,16 +20,18 @@ See `docs/06-PLAN.md`.
 cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build
 ./build/cra-kit --help
+./build/cra-kit keygen --out key.pem --pub pub.pem
 ./build/cra-kit init
 ./build/cra-kit sbom --map build/firmware.map --ccdb build/compile_commands.json \
-  --binary build/firmware.elf --cdx sbom.cdx.json
+  --binary build/firmware.elf --key key.pem --cdx sbom.cdx.json
+./build/cra-kit verify sbom.cdx.json --pub pub.pem
 ./build/cra-kit vex add --cve CVE-2026-1234 --verdict not_affected \
   --justification "code not in linked image" --component mavlink
 ./build/cra-kit vex export --out vex.json
 ./build/cra-kit cbom --project-root . --out cbom.json
 ./build/cra-kit docs
-./build/cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf --strict
-# verify/signing not implemented yet (fails closed, exit 4)
+./build/cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf \
+  --signature sbom.cdx.json.sig --pub pub.pem --kev kev.json --strict
 ```
 
 ## Docs

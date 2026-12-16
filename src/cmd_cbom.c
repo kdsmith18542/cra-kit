@@ -103,7 +103,7 @@ static void scan_file(const char *path) {
                 findings[r].hits++;
                 if (findings[r].nev < MAX_EVIDENCE) {
                     snprintf(findings[r].ev[findings[r].nev].loc, 512,
-                             "%s:%d", path, lineno);
+                             "%.480s:%d", path, lineno);
                     findings[r].nev++;
                 }
             }

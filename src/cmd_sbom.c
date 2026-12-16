@@ -19,6 +19,9 @@
 #include "graph.h"
 #include "ingest.h"
 #include "crypto.h"
+#include "ed25519.h"
+#include "keys.h"
+#include "util.h"
 
 static void json_escape(FILE *f, const char *s) {
     for (; *s; s++) {
@@ -80,7 +83,7 @@ static void property(FILE *f, const char *name, const char *value, int *first) {
 
 int cmd_sbom(int argc, char **argv) {
     const char *map = NULL, *binary = NULL, *cdx = "sbom.cdx.json";
-    const char *ccdb = NULL, *buildlog = NULL;
+    const char *ccdb = NULL, *buildlog = NULL, *key = NULL;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
         const char **dst = NULL;
@@ -89,9 +92,10 @@ int cmd_sbom(int argc, char **argv) {
         else if (strcmp(a, "--cdx") == 0) dst = &cdx;
         else if (strcmp(a, "--ccdb") == 0) dst = &ccdb;
         else if (strcmp(a, "--build-log") == 0) dst = &buildlog;
+        else if (strcmp(a, "--key") == 0) dst = &key;
         else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: cra-kit sbom [--map FILE] [--binary FILE] [--ccdb FILE] "
-                   "[--build-log FILE] [--cdx OUT]\n");
+                   "[--build-log FILE] [--key key.pem] [--cdx OUT]\n");
             return 0;
         } else {
             fprintf(stderr, "sbom: unknown option %s\n", a);
@@ -259,5 +263,40 @@ int cmd_sbom(int argc, char **argv) {
            map_n, ccdb_entries, log_tokens, graph.n, hashed, known,
            binary ? root_name : "(none)",
            build_id[0] ? build_id : "(none)", cdx);
+
+    /* Optional Ed25519 detached signature: <cdx>.sig (hex). Signs the
+     * exact bytes written above; deterministic for the same key+bytes. */
+    if (key) {
+        size_t clen = 0;
+        char *bytes = cra_read_file(cdx, 256u * 1024u * 1024u, &clen);
+        if (!bytes) {
+            fprintf(stderr, "sbom: cannot read back %s for signing\n", cdx);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        uint8_t seed[32], pk[32], sk[64], sig[64];
+        if (cra_key_load_private(key, seed) != 0) {
+            fprintf(stderr, "sbom: cannot load Ed25519 private key %s\n", key);
+            free(bytes);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        cra_ed25519_keypair(seed, pk, sk);
+        cra_ed25519_sign((const uint8_t *)bytes, clen, sk, sig);
+        char sigpath[1024];
+        if (snprintf(sigpath, sizeof(sigpath), "%s.sig", cdx) >= (int)sizeof(sigpath)) {
+            fprintf(stderr, "sbom: signature path too long\n");
+            free(bytes); memset(seed, 0, sizeof seed); memset(sk, 0, sizeof sk);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        int sret = cra_sig_save(sigpath, sig);
+        char keyid[17];
+        cra_keyid_hex(pk, keyid);
+        free(bytes);
+        memset(seed, 0, sizeof seed); memset(sk, 0, sizeof sk);
+        if (sret != 0) {
+            fprintf(stderr, "sbom: cannot write signature %s\n", sigpath);
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        printf("signed: %s (Ed25519 key %s)\n", sigpath, keyid);
+    }
     return 0;
 }

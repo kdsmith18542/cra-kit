@@ -9,18 +9,21 @@ void print_usage(void) {
     printf("  cra-kit <command> [options]\n");
     printf("\nCommands:\n");
     printf("  init     Create .crakit/ skeleton\n");
-    printf("  sbom     Build SBOM from map/binary/ccdb\n");
+    printf("  sbom     Build SBOM from map/binary/ccdb [--key key.pem to sign]\n");
     printf("  vex      Triage (add/list/export)\n");
-    printf("  check    CI gate (structural SBOM/binary gate)\n");
-    printf("  verify   Verify SBOM signature offline — not implemented yet\n");
+    printf("  check    CI gate: structural + signature + KEV/VEX triage\n");
+    printf("  verify   Verify SBOM signature offline (Ed25519)\n");
+    printf("  keygen   Generate Ed25519 keypair (PKCS#8/SPKI PEM)\n");
     printf("  docs     Generate technical-file/ skeleton\n");
     printf("  cbom     Crypto inventory scan\n");
     printf("  version  Print version\n");
     printf("\nGlobal:\n");
     printf("  -h, --help  Show this help\n");
     printf("\nExamples:\n");
-    printf("  cra-kit init\n");
-    printf("  cra-kit sbom --map build/firmware.map --binary build/firmware.elf --cdx sbom.cdx.json\n");
+    printf("  cra-kit keygen --out key.pem --pub pub.pem\n");
+    printf("  cra-kit sbom --map build/firmware.map --binary build/firmware.elf --key key.pem --cdx sbom.cdx.json\n");
+    printf("  cra-kit verify sbom.cdx.json --pub pub.pem --signature sbom.cdx.json.sig\n");
+    printf("  cra-kit check --sbom sbom.cdx.json --binary build/firmware.elf --signature sbom.cdx.json.sig --pub pub.pem --kev kev.json\n");
 }
 
 int main(int argc, char **argv) {
@@ -38,6 +41,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "vex") == 0) return cmd_vex(argc - 2, argv + 2);
     if (strcmp(cmd, "check") == 0) return cmd_check(argc - 2, argv + 2);
     if (strcmp(cmd, "verify") == 0) return cmd_verify(argc - 2, argv + 2);
+    if (strcmp(cmd, "keygen") == 0) return cmd_keygen(argc - 2, argv + 2);
     if (strcmp(cmd, "docs") == 0) return cmd_docs(argc - 2, argv + 2);
     if (strcmp(cmd, "cbom") == 0) return cmd_cbom(argc - 2, argv + 2);
     fprintf(stderr, "unknown command: %s\n", cmd);
