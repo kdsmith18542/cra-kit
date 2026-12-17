@@ -1,4 +1,4 @@
-.TH CRA-KIT 1 "2026-12-17" "cra-kit 1.5.0" "User Commands"
+.TH CRA-KIT 1 "2026-12-17" "cra-kit 1.6.0" "User Commands"
 .SH NAME
 cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
 .SH SYNOPSIS
@@ -24,7 +24,7 @@ The tool makes no network requests. Missing or unreadable evidence is
 reported as a failure or skip, never as a clean result. Key paths may be
 files, PKCS#11 token data objects written as
 .BR pkcs11:LABEL ,
-or (for Ed25519 keys) token-resident non-extractable key objects written
+or (for Ed25519 and ML-DSA-65 keys) token-resident non-extractable key objects written
 as
 .B pkcs11key:LABEL
 (see ENVIRONMENT). An optional
@@ -72,15 +72,24 @@ may be files,
 .B pkcs11:LABEL
 token data objects, or (for
 .B \-\-out
-only) a
+and
+.BR \-\-pq-out )
+a
 .B pkcs11key:LABEL
-token key object. With a pkcs11key: output an Ed25519 key pair is
-generated inside the token with a non-extractable private key
-(CKM_EC_EDWARDS_KEY_PAIR_GEN); signing uses CKM_EDDSA so key bytes never
-enter process memory, and
+token key object. With a pkcs11key: output the key pair is generated
+inside the token with a non-extractable private key: Ed25519 with
+CKM_EC_EDWARDS_KEY_PAIR_GEN and CKM_EDDSA signing, ML-DSA-65 with the
+PKCS#11 3.2 mechanisms CKM_ML_DSA_KEY_PAIR_GEN (CKP_ML_DSA_65) and
+CKM_ML_DSA (pure ML-DSA, empty context). Key bytes never enter process
+memory, and
 .B \-\-pub pkcs11key:LABEL
-can be used for verification. pkcs11key: is Ed25519-only and cannot be
-combined with
+or
+.B \-\-pq-pub pkcs11key:LABEL
+can be used for verification. ML-DSA-65 token keys need a provider that
+implements those PKCS#11 3.2 mechanisms; each token signature is verified
+against the token public key before it is written. pkcs11key: is not
+available for HSS/LMS or XMSS keys, cannot be a public key destination, and
+cannot be combined with
 .BR \-\-passphrase-file .
 With pkcs11: data-object paths, key material is stored as a PIN-protected
 CKO_DATA object; existing objects/key objects are not overwritten without
@@ -137,9 +146,9 @@ FILE.sig (detached Ed25519 signature from the first key, when given) and
 FILE.dsse.json (DSSE envelope with one signature per key). Any key path may
 be a
 .BR pkcs11:LABEL
-token data object or (for Ed25519 keys)
+token data object or (for Ed25519 and ML-DSA-65 keys)
 .BR pkcs11key:LABEL ,
-which signs in-token via CKM_EDDSA; stateful HSS/LMS and XMSS state is
+which signs in-token via CKM_EDDSA or CKM_ML_DSA; stateful HSS/LMS and XMSS state is
 loaded from and persisted back to the token under an advisory lock
 (destroy-old/create-new with read-back verification, fail-closed).
 .TP

@@ -7,7 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+### Added
+
+- ML-DSA-65 keys can be generated and used as non-extractable PKCS#11
+  token key objects (`keygen --pq-out pkcs11key:LABEL`, `--pq-key
+  pkcs11key:LABEL`) through the PKCS#11 3.2 mechanisms
+  `CKM_ML_DSA_KEY_PAIR_GEN` and `CKM_ML_DSA`. Each token signature is
+  verified against the token public key before it is written. Providers
+  without these mechanisms (such as SoftHSM2 2.6) report an error.
+- `fuzz_json` libFuzzer target for the strict JSON parser, run per push,
+  nightly, weekly and in the OSS-Fuzz build script.
+- CI `sanitizers` job runs the full ctest suite under ASan and UBSan,
+  including the SoftHSM2 PKCS#11 tests.
+- Test-only PKCS#11 provider (`tests/mock_pkcs11.c`) for ML-DSA-65 token key
+  tests, and the `unit_json`, `m22_integration` and `m23_integration` tests.
+
 ### Security
+
+- All JSON input (SBOMs, DSSE envelopes, revocation lists, VEX store and
+  documents, OSV and KEV snapshots, `compile_commands.json`, diff inputs)
+  is now read with one strict RFC 8259 parser with depth, node and size
+  caps. Before, fields were found by text matching, so a key inside a
+  string or a nested object could be read as a top-level field. Duplicate
+  keys, trailing data, invalid escapes and embedded NUL now fail.
+- `check --binary` compares the binary hash only against the root
+  `metadata.component.hashes`, and `bomFormat`, `specVersion` and
+  `components` are read only from the SBOM root.
+- `check` reads nested components (up to 8192) and `diff` reads up to 2048
+  components; going over either cap fails closed instead of truncating.
+- A DSSE envelope with more than 256 signatures is rejected.
+- `pkcs11key:` Ed25519 key use checks `CKA_KEY_TYPE`, so a token object of
+  another key type under the same label is rejected.
 
 - Signature thresholds (`--min-signatures`, policy `min_signatures`) now
   count distinct signing keys instead of distinct signature values. Before,
@@ -27,6 +59,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The decoded payload is now NUL-terminated before it is parsed.
 
 ### Changed
+
+- `vex add` rejects a CVE id of 32 bytes or more, a justification of 512
+  bytes or more, and product or component names of 256 bytes or more.
+- `compile_commands.json` `arguments` arrays are read element by element,
+  so the object path is taken from the `-o` element itself rather than from
+  the joined argument text.
+- SECURITY.md rewritten: supported versions, private reporting through
+  GitHub Security Advisories, scope, input size limits and release
+  verification with `gh attestation verify`.
+- Breaking: input that is not valid JSON, or has duplicate keys, is now
+  rejected where it was accepted before. An SBOM used with `check --binary`
+  must carry the binary hash in the root `metadata.component.hashes`.
 
 - Breaking: existing signed revocation lists without `version` and
   `expires` must be re-signed with both fields.
@@ -292,6 +336,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libFuzzer targets with nightly fuzzing, and a 50kLOC performance
   benchmark.
 
+[Unreleased]: https://github.com/kdsmith18542/cra-kit/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.2.0...v1.3.0

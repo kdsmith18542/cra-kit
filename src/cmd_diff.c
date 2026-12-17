@@ -14,6 +14,7 @@
 #include <string.h>
 #include "cra.h"
 #include "util.h"
+#include "json.h"
 
 #define DIFF_MAX 2048
 #define DIFF_CAP (64u * 1024u * 1024u)
@@ -29,147 +30,81 @@ typedef struct {
 
 static dcomp_t comps_a[DIFF_MAX], comps_b[DIFF_MAX];
 
-static int field_between(const char *start, const char *end, const char *key,
-                         char *out, size_t out_sz) {
-    char pat[64];
-    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return 0;
-    const char *p = start;
-    while (p < end) {
-        const char *f = strstr(p, pat);
-        const char *q;
-        if (!f || f >= end) return 0;
-        q = f + strlen(pat);
-        if (q >= end) return 0;
-        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-        if (q < end && *q == ':') {
-            q++;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-            if (q < end && *q == '"') {
-                size_t w = 0;
-                q++;
-                while (q < end && *q != '"' && w + 1 < out_sz) {
-                    if (*q == '\\' && q + 1 < end) q++;
-                    out[w++] = *q++;
-                }
-                out[w] = '\0';
-                return 1;
-            }
-        }
-        p = f + strlen(pat);
-    }
-    return 0;
-}
-
-/* Pointer to the value after "key": within [start, end), or NULL. */
-static const char *find_value(const char *start, const char *end, const char *key) {
-    char pat[64];
-    const char *p = start;
-    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return NULL;
-    while (p < end) {
-        const char *f = strstr(p, pat);
-        const char *q;
-        if (!f || f >= end) return NULL;
-        q = f + strlen(pat);
-        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-        if (q < end && *q == ':') {
-            q++;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-            if (q < end) return q;
-        }
-        p = f + strlen(pat);
-    }
-    return NULL;
-}
-
-/* End of the JSON object opening at '{', bounded by end. */
-static const char *object_end(const char *open, const char *end) {
-    int depth = 0, in_str = 0, esc = 0;
-    for (const char *p = open; p < end; p++) {
-        char c = *p;
-        if (in_str) {
-            if (esc) esc = 0;
-            else if (c == '\\') esc = 1;
-            else if (c == '"') in_str = 0;
-            continue;
-        }
-        if (c == '"') in_str = 1;
-        else if (c == '{') depth++;
-        else if (c == '}') {
-            depth--;
-            if (depth == 0) return p + 1;
-        }
-    }
-    return end;
-}
-
-static int parse_hash(const char *start, const char *end, const char *alg,
-                      char *out, size_t out_sz) {
-    char pat[32];
-    const char *h = start;
-    if (snprintf(pat, sizeof pat, "\"%s\"", alg) >= (int)sizeof pat) return 0;
-    while (h < end && (h = strstr(h, pat)) != NULL && h < end) {
-        const char *content = strstr(h, "\"content\"");
-        if (content && content < end)
-            return field_between(content, end, "content", out, out_sz);
-        h += strlen(pat);
+/* Hash content for alg from the component's "hashes" array (0 = none,
+ * -1 = malformed). */
+static int comp_hash(const cra_json_t *d, int comp, const char *alg,
+                     char *out, size_t out_sz) {
+    int hs = cra_json_get(d, comp, "hashes");
+    for (int h = cra_json_first(d, hs); h >= 0; h = cra_json_next(d, h)) {
+        const char *a = cra_json_str(d, cra_json_get(d, h, "alg"));
+        if (a && strcmp(a, alg) == 0) return cra_json_copy(d, h, "content", out, out_sz);
     }
     return 0;
 }
 
 /* First licenses[] entry: expression, else license.id, else
- * license.name. Returns 0 when absent (caller keeps NOASSERTION). */
-static int parse_license(const char *start, const char *end,
-                         char *out, size_t out_sz) {
-    const char *licenses = find_value(start, end, "licenses");
-    const char *entry, *entry_end, *lic, *lic_end;
-    if (!licenses || *licenses != '[') return 0;
-    entry = licenses + 1;
-    while (entry < end && (*entry == ' ' || *entry == '\t' ||
-                           *entry == '\n' || *entry == '\r')) entry++;
-    if (entry >= end || *entry != '{') return 0;
-    entry_end = object_end(entry, end);
-    if (entry_end <= entry) return 0;
-    if (field_between(entry, entry_end, "expression", out, out_sz)) return 1;
-    lic = find_value(entry, entry_end, "license");
-    if (lic && *lic == '{') {
-        lic_end = object_end(lic, entry_end);
-        if (field_between(lic, lic_end, "id", out, out_sz)) return 1;
-        if (field_between(lic, lic_end, "name", out, out_sz)) return 1;
+ * license.name. Returns 0 when absent (caller keeps NOASSERTION), -1 when
+ * present but too long. */
+static int comp_license(const cra_json_t *d, int comp, char *out, size_t out_sz) {
+    int entry = cra_json_first(d, cra_json_get(d, comp, "licenses"));
+    int r, lic;
+    char tmp[256];
+    if (cra_json_type(d, entry) != CRA_JOBJ) return 0;
+    if ((r = cra_json_copy(d, entry, "expression", tmp, sizeof tmp)) != 0) goto done;
+    lic = cra_json_get(d, entry, "license");
+    if ((r = cra_json_copy(d, lic, "id", tmp, sizeof tmp)) != 0) goto done;
+    if ((r = cra_json_copy(d, lic, "name", tmp, sizeof tmp)) != 0) goto done;
+    return 0;
+done:
+    if (r < 0 || strlen(tmp) >= out_sz) return -1;
+    snprintf(out, out_sz, "%s", tmp);
+    return 1;
+}
+
+static int walk_components(const cra_json_t *d, int arr, dcomp_t *out, int *n) {
+    for (int c = cra_json_first(d, arr); c >= 0; c = cra_json_next(d, c)) {
+        int sub;
+        if (cra_json_type(d, c) != CRA_JOBJ) return -1;
+        if (cra_json_get(d, c, "name") >= 0) {
+            dcomp_t *x;
+            if (*n >= DIFF_MAX) return -1;
+            x = &out[*n];
+            memset(x, 0, sizeof *x);
+            snprintf(x->license, sizeof x->license, "NOASSERTION");
+            if (cra_json_copy(d, c, "name", x->name, sizeof x->name) != 1 ||
+                cra_json_copy(d, c, "version", x->version, sizeof x->version) < 0 ||
+                cra_json_copy(d, c, "purl", x->purl, sizeof x->purl) < 0 ||
+                comp_hash(d, c, "SHA-256", x->sha256, sizeof x->sha256) < 0 ||
+                comp_hash(d, c, "SHA-512", x->sha512, sizeof x->sha512) < 0 ||
+                comp_license(d, c, x->license, sizeof x->license) < 0)
+                return -1;
+            (*n)++;
+        }
+        sub = cra_json_get(d, c, "components");
+        if (sub >= 0 && walk_components(d, sub, out, n) != 0) return -1;
     }
     return 0;
 }
 
+/* Components of a CycloneDX SBOM (top-level "components", nested
+ * included). Returns the count, or -1 when the file is unreadable, not
+ * strict JSON, has no components array, a malformed or oversized field,
+ * or more than DIFF_MAX components. */
 static int parse_components(const char *path, dcomp_t *out) {
     size_t len = 0;
     char *json = cra_read_file(path, DIFF_CAP, &len);
-    const char *sec, *p;
-    int n = 0;
+    cra_json_t d;
+    int arr, n = 0, rc = -1;
     if (!json) return -1;
-    sec = strstr(json, "\"components\"");
-    if (!sec) { free(json); return -1; }
-    p = sec;
-    while (n < DIFF_MAX) {
-        const char *ref = strstr(p, "\"bom-ref\"");
-        const char *nextref, *end;
-        dcomp_t *c;
-        if (!ref) break;
-        nextref = strstr(ref + 9, "\"bom-ref\"");
-        end = nextref ? nextref : json + len;
-        c = &out[n];
-        memset(c, 0, sizeof *c);
-        snprintf(c->license, sizeof c->license, "NOASSERTION");
-        if (field_between(ref, end, "name", c->name, sizeof c->name)) {
-            field_between(ref, end, "version", c->version, sizeof c->version);
-            field_between(ref, end, "purl", c->purl, sizeof c->purl);
-            parse_hash(ref, end, "SHA-256", c->sha256, sizeof c->sha256);
-            parse_hash(ref, end, "SHA-512", c->sha512, sizeof c->sha512);
-            parse_license(ref, end, c->license, sizeof c->license);
-            n++;
-        }
-        p = ref + 9;
+    if (cra_json_parse(&d, json, len, 0) == 0) {
+        arr = cra_json_get(&d, d.root, "components");
+        if (cra_json_type(&d, arr) == CRA_JARR &&
+            walk_components(&d, arr, out, &n) == 0)
+            rc = n;
+        cra_json_free(&d);
     }
     free(json);
-    return n;
+    return rc;
 }
 
 static int cmp_key(const void *a, const void *b) {
@@ -230,8 +165,8 @@ int cmd_diff(int argc, char **argv) {
     }
     int na = parse_components(a, comps_a);
     int nb = parse_components(b, comps_b);
-    if (na < 0) { printf("diff: FAIL — cannot read CycloneDX SBOM %s\n", a); return CRA_EXIT_POLICY_FAIL; }
-    if (nb < 0) { printf("diff: FAIL — cannot read CycloneDX SBOM %s\n", b); return CRA_EXIT_POLICY_FAIL; }
+    if (na < 0) { printf("diff: FAIL — cannot read CycloneDX SBOM %s (invalid JSON, malformed component or over %d components)\n", a, DIFF_MAX); return CRA_EXIT_POLICY_FAIL; }
+    if (nb < 0) { printf("diff: FAIL — cannot read CycloneDX SBOM %s (invalid JSON, malformed component or over %d components)\n", b, DIFF_MAX); return CRA_EXIT_POLICY_FAIL; }
     qsort(comps_a, (size_t)na, sizeof(dcomp_t), cmp_key);
     qsort(comps_b, (size_t)nb, sizeof(dcomp_t), cmp_key);
 

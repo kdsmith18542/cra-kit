@@ -226,8 +226,17 @@ with tempfile.TemporaryDirectory() as td:
          "--passphrase-file", "pass.txt"], expect=2)
     run(["keygen", "--out", "pkcs11key:edtok-x", "--pub", "pkcs11key:edtok-pub"],
         expect=3)
-    run(["keygen", "--out", "pkcs11key:edtok-x", "--pub", "x.pem",
-         "--pq-out", "pkcs11key:pq", "--pq-pub", "pq.pem"], expect=3)
+    # ML-DSA-65 token keys need a PKCS#11 3.2 provider with CKM_ML_DSA;
+    # SoftHSM2 has none, so generation fails cleanly (m23 covers the
+    # supported path with a test provider).
+    r = run(["keygen", "--out", "pkcs11key:edtok-x", "--pub", "x.pem",
+             "--pq-out", "pkcs11key:pq", "--pq-pub", "pq.pem"])
+    if r.returncode != 0:
+        assert r.returncode == 2 and "ML-DSA-65" in r.stderr, (r.returncode, r.stderr)
+    run(["keygen", "--out", "pkcs11key:edtok-y", "--pub", "y.pem",
+         "--pq-out", "pq2.pem", "--pq-pub", "pkcs11key:pq2"], expect=3)
+    run(["keygen", "--out", "pkcs11key:same", "--pub", "s.pem",
+         "--pq-out", "pkcs11key:same", "--pq-pub", "s2.pem"], expect=3)
     run(["keygen", "--lms-out", "pkcs11key:lms", "--lms-pub", "lms.pem"], expect=3)
     r = run(["sign", "tok.txt", "--key", "pkcs11key:missing"], expect=2)
     assert "not found" in r.stderr, r.stderr

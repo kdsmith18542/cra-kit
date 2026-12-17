@@ -41,4 +41,15 @@ int cra_pkcs11_key_public(const char *path, uint8_t pk[32]);
 int cra_pkcs11_key_sign(const char *path, const uint8_t *msg, size_t len,
                         uint8_t sig[64]);
 
+/* Token-resident ML-DSA-65 key objects, also addressed as "pkcs11key:LABEL".
+ * Generated inside the token with CKM_ML_DSA_KEY_PAIR_GEN (CKA_PARAMETER_SET
+ * = CKP_ML_DSA_65) and signed with CKM_ML_DSA (pure ML-DSA, empty context),
+ * as defined in PKCS#11 3.2. The private key is non-extractable. The
+ * functions check CKA_KEY_TYPE so an Ed25519 label cannot be used here and
+ * vice versa. pk is CRA_MLDSA_PK_BYTES (1952), sig CRA_MLDSA_SIG_BYTES (3309). */
+int cra_pkcs11_mldsa_generate(const char *path, uint8_t *pk);
+int cra_pkcs11_mldsa_public(const char *path, uint8_t *pk);
+int cra_pkcs11_mldsa_sign(const char *path, const uint8_t *msg, size_t len,
+                          uint8_t *sig);
+
 #endif

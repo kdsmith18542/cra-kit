@@ -15,7 +15,7 @@
 #
 ################################################################################
 # OSS-Fuzz build script for cra-kit.
-# Builds three libFuzzer targets into $OUT and zips their seed corpora.
+# Builds four libFuzzer targets into $OUT and zips their seed corpora.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ -n "${SRC:-}" ] && [ -d "$SRC/cra-kit" ]; then
@@ -59,12 +59,16 @@ build_target fuzz_map \
 
 build_target fuzz_vuln \
   tests/fuzz_vuln.c \
-  src/vuln.c src/util.c
+  src/vuln.c src/util.c src/json.c
+
+build_target fuzz_json \
+  tests/fuzz_json.c \
+  src/json.c
 
 SIG_SOURCES="
   tests/fuzz_sig.c
   src/keys.c src/ed25519.c src/mldsa.c src/stateful.c src/pkcs11_provider.c
-  src/crypto.c src/util.c
+  src/crypto.c src/util.c src/json.c
   vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c
   vendor/pqclean/ml-dsa-65/ntt.c vendor/pqclean/ml-dsa-65/packing.c
   vendor/pqclean/ml-dsa-65/poly.c vendor/pqclean/ml-dsa-65/polyvec.c
@@ -90,7 +94,7 @@ SIG_SOURCES="
 # shellcheck disable=SC2086
 build_target fuzz_sig $SIG_SOURCES
 
-for target in map vuln sig; do
+for target in map vuln json sig; do
   if command -v zip >/dev/null 2>&1; then
     zip -q -j "$OUT/fuzz_${target}_seed_corpus.zip" tests/corpus/$target/*
   fi

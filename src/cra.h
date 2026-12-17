@@ -3,7 +3,7 @@
 #define CRA_H
 
 #ifndef CRA_VERSION
-#define CRA_VERSION "0.4.0"
+#define CRA_VERSION "1.6.0"
 #endif
 #define CRA_EXIT_PASS 0
 #define CRA_EXIT_POLICY_FAIL 2

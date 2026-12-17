@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 1.5.0 LANGUAGES C)
+project(cra-kit VERSION 1.6.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -79,6 +79,7 @@ set(SOURCES
   src/cmd_dsse.c
   src/cmd_docs.c
   src/util.c
+  src/json.c
   src/map_gnu.c
   src/map_lld.c
   src/map_arm.c
@@ -128,6 +129,7 @@ add_executable(test_graph
   tests/test_graph.c
   src/graph.c
   src/ingest_cc.c
+  src/json.c
   src/map_gnu.c
   src/map_lld.c
   src/elfread.c
@@ -136,6 +138,14 @@ add_executable(test_graph
 target_include_directories(test_graph PRIVATE src)
 add_test(NAME unit_graph
   COMMAND test_graph ${CMAKE_SOURCE_DIR}/tests/data ${CMAKE_BINARY_DIR})
+
+# Unit tests: strict JSON parser
+add_executable(test_json
+  tests/test_json.c
+  src/json.c
+)
+target_include_directories(test_json PRIVATE src)
+add_test(NAME unit_json COMMAND test_json)
 
 # Unit tests: Ed25519 RFC 8032 vectors + negative tests
 add_executable(test_ed25519
@@ -177,6 +187,34 @@ add_executable(test_stateful
 )
 target_include_directories(test_stateful PRIVATE src vendor/hash-sigs vendor/xmss)
 add_test(NAME unit_stateful COMMAND test_stateful)
+
+# Test-only PKCS#11 3.2 provider with ML-DSA-65 token keys (tests/test_m23.py).
+if(UNIX)
+  add_library(mock_pkcs11 MODULE
+    tests/mock_pkcs11.c
+    vendor/pqclean/ml-dsa-65/ntt.c
+    vendor/pqclean/ml-dsa-65/packing.c
+    vendor/pqclean/ml-dsa-65/poly.c
+    vendor/pqclean/ml-dsa-65/polyvec.c
+    vendor/pqclean/ml-dsa-65/reduce.c
+    vendor/pqclean/ml-dsa-65/rounding.c
+    vendor/pqclean/ml-dsa-65/sign.c
+    vendor/pqclean/ml-dsa-65/symmetric-shake.c
+    vendor/pqclean/common/fips202.c
+    vendor/pqclean/common/randombytes.c)
+  target_include_directories(mock_pkcs11 PRIVATE
+    vendor/pkcs11 vendor/pqclean/ml-dsa-65 vendor/pqclean/common)
+  # A shared module, so replace the executable-only -fPIE/-pie defaults.
+  get_target_property(_mock_copts mock_pkcs11 COMPILE_OPTIONS)
+  list(REMOVE_ITEM _mock_copts -fPIE)
+  set_target_properties(mock_pkcs11 PROPERTIES
+    C_VISIBILITY_PRESET hidden PREFIX ""
+    COMPILE_OPTIONS "${_mock_copts};-fPIC"
+    LINK_OPTIONS "-Wl,-z,relro,-z,now,-z,noexecstack")
+  if(CRA_KIT_ENABLE_COVERAGE)
+    target_link_options(mock_pkcs11 PRIVATE --coverage)
+  endif()
+endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -248,6 +286,14 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m21_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m21.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  if(UNIX)
+    add_test(NAME m23_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m23.py
+              $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} $<TARGET_FILE:mock_pkcs11>)
+  endif()
+  add_test(NAME m22_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m22.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   if(EXISTS ${CMAKE_SOURCE_DIR}/tests/bench_perf.py)
     add_test(NAME perf_50kloc

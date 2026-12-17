@@ -106,3 +106,37 @@ jobs:
         with:
           name: coverage
           path: coverage.xml
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install-pkcs11-test-deps
+        run: |
+          set -euo pipefail
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
+          for attempt in 1 2 3; do
+            if timeout 90 sudo apt-get $APT_OPTS update; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
+          for attempt in 1 2 3; do
+            if sudo env DEBIAN_FRONTEND=noninteractive timeout 180 apt-get $APT_OPTS install -y --no-install-recommends softhsm2; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
+      - name: configure-asan-ubsan
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=address,undefined"
+      - name: build-asan-ubsan
+        run: cmake --build build-asan -j
+      - name: test-asan-ubsan
+        env:
+          CRA_KIT_REQUIRE_PKCS11_TEST: "1"
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: |
+          export LSAN_OPTIONS="suppressions=$PWD/tests/lsan_pkcs11.supp"
+          ctest --test-dir build-asan --output-on-failure

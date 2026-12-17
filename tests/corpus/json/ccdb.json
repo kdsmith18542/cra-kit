@@ -1,0 +1,1 @@
+[{"file":"a.c","directory":"/x","arguments":["cc","-c","a.c","-o","a.o"]}]

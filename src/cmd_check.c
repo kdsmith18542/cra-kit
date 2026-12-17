@@ -37,6 +37,7 @@
 #include "crypto.h"
 #include "keys.h"
 #include "util.h"
+#include "json.h"
 #include "vuln.h"
 #include "policy.h"
 
@@ -170,165 +171,45 @@ static char *read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
-/* ---- bounded JSON syntax validator (recursive descent, depth cap) ---- */
-typedef struct { const char *p; int depth; } jsonv_t;
+/* ---- SBOM reading on the strict JSON DOM (json.h) ---- */
 
-static void jws(jsonv_t *j) {
-    while (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r') j->p++;
-}
-static int jvalue(jsonv_t *j);
+static cra_json_t g_sbom;
+static int g_sbom_ok;
 
-static int jstring(jsonv_t *j) {
-    if (*j->p != '"') return -1;
-    j->p++;
-    while (*j->p && *j->p != '"') {
-        unsigned char c = (unsigned char)*j->p;
-        if (c < 0x20) return -1;
-        if (c == '\\') {
-            j->p++;
-            char e = *j->p;
-            if (e == 'u') {
-                for (int i = 0; i < 4; i++)
-                    if (!isxdigit((unsigned char)j->p[1 + i])) return -1;
-                j->p += 5;
-                continue;
-            }
-            if (!strchr("\"\\/bfnrt", e)) return -1;
-        }
-        j->p++;
-    }
-    if (*j->p != '"') return -1;
-    j->p++;
-    return 0;
+/* Frees the SBOM text and, once parsed, its document. */
+static void free_sbom(char *json) {
+    free(json);
+    if (g_sbom_ok) { cra_json_free(&g_sbom); g_sbom_ok = 0; }
 }
 
-static int jvalue(jsonv_t *j) {
-    if (++j->depth > 100) return -1;
-    jws(j);
-    int rc = -1;
-    char c = *j->p;
-    if (c == '{') {
-        j->p++;
-        jws(j);
-        if (*j->p == '}') { j->p++; rc = 0; }
-        else {
-            for (;;) {
-                jws(j);
-                if (jstring(j) != 0) break;
-                jws(j);
-                if (*j->p != ':') break;
-                j->p++;
-                if (jvalue(j) != 0) break;
-                jws(j);
-                if (*j->p == ',') { j->p++; continue; }
-                if (*j->p == '}') { j->p++; rc = 0; }
-                break;
-            }
-        }
-    } else if (c == '[') {
-        j->p++;
-        jws(j);
-        if (*j->p == ']') { j->p++; rc = 0; }
-        else {
-            for (;;) {
-                if (jvalue(j) != 0) break;
-                jws(j);
-                if (*j->p == ',') { j->p++; continue; }
-                if (*j->p == ']') { j->p++; rc = 0; }
-                break;
-            }
-        }
-    } else if (c == '"') {
-        rc = jstring(j);
-    } else if (strncmp(j->p, "true", 4) == 0) { j->p += 4; rc = 0; }
-    else if (strncmp(j->p, "false", 5) == 0) { j->p += 5; rc = 0; }
-    else if (strncmp(j->p, "null", 4) == 0) { j->p += 4; rc = 0; }
-    else if (c == '-' || isdigit((unsigned char)c)) {
-        const char *start = j->p;
-        if (*j->p == '-') j->p++;
-        if (!isdigit((unsigned char)*j->p)) rc = -1;
-        else {
-            rc = 0;
-            while (isdigit((unsigned char)*j->p)) j->p++;
-            if (*j->p == '.') {
-                j->p++;
-                if (!isdigit((unsigned char)*j->p)) rc = -1;
-                else while (isdigit((unsigned char)*j->p)) j->p++;
-            }
-            if (rc != -1 && (*j->p == 'e' || *j->p == 'E')) {
-                j->p++;
-                if (*j->p == '+' || *j->p == '-') j->p++;
-                if (!isdigit((unsigned char)*j->p)) rc = -1;
-                else while (isdigit((unsigned char)*j->p)) j->p++;
-            }
-            if (j->p > start && rc != -1) rc = 0;
-        }
-    }
-    j->depth--;
-    return rc;
+/* Copies string member key of obj; 1 on success. */
+static int member_str(const cra_json_t *d, int obj, const char *key,
+                      char *out, size_t out_sz) {
+    return cra_json_copy(d, obj, key, out, out_sz) == 1;
 }
 
-static int json_valid(const char *text) {
-    jsonv_t j = {text, 0};
-    if (jvalue(&j) != 0) return 0;
-    jws(&j);
-    return *j.p == '\0';
-}
-
-/* ---- field extraction on already-validated JSON ---- */
-
-/* Find "key" : "value" and copy value. Returns 1 if found. */
-static int extract_string(const char *json, const char *key,
-                          char *out, size_t out_sz) {
-    char pat[128];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = json;
-    while ((p = strstr(p, pat)) != NULL) {
-        const char *q = p + strlen(pat);
-        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
-        if (*q != ':') { p += strlen(pat); continue; }
-        q++;
-        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
-        if (*q != '"') { p += strlen(pat); continue; }
-        q++;
-        size_t w = 0;
-        while (*q && *q != '"' && w + 1 < out_sz) {
-            if (*q == '\\' && q[1]) q++;
-            out[w++] = *q++;
+/* Collect every "bom-ref" member value anywhere in the document; detect
+ * duplicates. Returns count, or -1 on duplicate / non-string / empty /
+ * over-cap. Root ref included. */
+static int bom_refs_walk(const cra_json_t *d, int node, char (*refs)[160],
+                         int cap, int *n) {
+    for (int m = cra_json_first(d, node); m >= 0; m = cra_json_next(d, m)) {
+        if (d->nodes[m].key && strcmp(d->nodes[m].key, "bom-ref") == 0) {
+            const char *v = cra_json_str(d, m);
+            if (!v || !v[0] || d->nodes[m].slen >= 160 || *n >= cap) return -1;
+            for (int i = 0; i < *n; i++)
+                if (strcmp(refs[i], v) == 0) return -1; /* duplicate */
+            memcpy(refs[*n], v, d->nodes[m].slen + 1);
+            (*n)++;
         }
-        out[w] = '\0';
-        return 1;
+        if (bom_refs_walk(d, m, refs, cap, n) != 0) return -1;
     }
     return 0;
 }
 
-/* Collect every "bom-ref" value; detect duplicates. Returns count,
- * or -1 on duplicate / over-cap. Root ref included. */
-static int collect_bom_refs(const char *json, char (*refs)[160], int cap) {
+static int collect_bom_refs(const cra_json_t *d, char (*refs)[160], int cap) {
     int n = 0;
-    const char *p = json;
-    const char *pat = "\"bom-ref\"";
-    while ((p = strstr(p, pat)) != NULL) {
-        const char *q = p + strlen(pat);
-        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
-        if (*q != ':') { p += strlen(pat); continue; }
-        q++;
-        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
-        if (*q != '"') return -1;
-        q++;
-        if (n >= cap) return -1;
-        size_t w = 0;
-        while (*q && *q != '"' && w + 1 < 160) {
-            if (*q == '\\' && q[1]) q++;
-            refs[n][w++] = *q++;
-        }
-        refs[n][w] = '\0';
-        if (w == 0) return -1;
-        for (int i = 0; i < n; i++)
-            if (strcmp(refs[i], refs[n]) == 0) return -1; /* duplicate */
-        n++;
-        p = q;
-    }
+    if (bom_refs_walk(d, d->root, refs, cap, &n) != 0) return -1;
     return n;
 }
 
@@ -339,32 +220,67 @@ static int hex_ok(const char *s, size_t want_len) {
     return 1;
 }
 
-/* Validate every {"alg": "...", "content": "..."} hash object. */
-static int validate_hashes(const char *json, int *out_count) {
-    int count = 0;
-    const char *p = json;
-    while ((p = strstr(p, "\"alg\"")) != NULL) {
-        char alg[32] = "", content[160] = "";
-        if (!extract_string(p, "alg", alg, sizeof(alg))) return -1;
-        /* content must follow within the same object (bounded scan) */
-        char window[512];
-        size_t wl = strlen(p);
-        if (wl >= sizeof(window)) wl = sizeof(window) - 1;
-        memcpy(window, p, wl);
-        window[wl] = '\0';
-        if (!extract_string(window, "content", content, sizeof(content))) return -1;
-        size_t want = 0;
-        if (strcmp(alg, "SHA-256") == 0) want = 64;
-        else if (strcmp(alg, "SHA-512") == 0) want = 128;
-        else if (strcmp(alg, "SHA-384") == 0) want = 96;
-        else if (strcmp(alg, "SHA-1") == 0) want = 40;
-        else if (strcmp(alg, "MD5") == 0) want = 32;
-        else return -1; /* unknown alg in gate: fail closed */
-        if (!hex_ok(content, want)) return -1;
-        count++;
-        p += 5;
+/* One {"alg": "...", "content": "..."} hash object. */
+static int hash_obj_ok(const cra_json_t *d, int h) {
+    char alg[32], content[160];
+    size_t want;
+    if (cra_json_type(d, h) != CRA_JOBJ ||
+        !member_str(d, h, "alg", alg, sizeof alg) ||
+        !member_str(d, h, "content", content, sizeof content))
+        return 0;
+    if (strcmp(alg, "SHA-256") == 0) want = 64;
+    else if (strcmp(alg, "SHA-512") == 0) want = 128;
+    else if (strcmp(alg, "SHA-384") == 0) want = 96;
+    else if (strcmp(alg, "SHA-1") == 0) want = 40;
+    else if (strcmp(alg, "MD5") == 0) want = 32;
+    else return 0; /* unknown alg in gate: fail closed */
+    return hex_ok(content, want);
+}
+
+/* Validate every hash object: each element of a "hashes" array and every
+ * other object that carries an "alg" member. */
+static int hashes_walk(const cra_json_t *d, int node, int *count) {
+    if (cra_json_type(d, node) == CRA_JOBJ && cra_json_get(d, node, "alg") >= 0) {
+        if (!hash_obj_ok(d, node)) return -1;
+        (*count)++;
+        return 0;
     }
+    for (int m = cra_json_first(d, node); m >= 0; m = cra_json_next(d, m)) {
+        if (d->nodes[m].key && strcmp(d->nodes[m].key, "hashes") == 0) {
+            if (cra_json_type(d, m) != CRA_JARR) return -1;
+            for (int h = cra_json_first(d, m); h >= 0; h = cra_json_next(d, h)) {
+                if (!hash_obj_ok(d, h)) return -1;
+                (*count)++;
+            }
+            continue;
+        }
+        if (hashes_walk(d, m, count) != 0) return -1;
+    }
+    return 0;
+}
+
+static int validate_hashes(const cra_json_t *d, int *out_count) {
+    int count = 0;
+    if (hashes_walk(d, d->root, &count) != 0) return -1;
     *out_count = count;
+    return 0;
+}
+
+/* 1 when metadata.component.hashes has alg with content equal to hex
+ * (case-insensitive). */
+static int root_hash_matches(const cra_json_t *d, const char *alg, const char *hex) {
+    int meta = cra_json_get(d, d->root, "metadata");
+    int comp = cra_json_get(d, meta, "component");
+    int hs = cra_json_get(d, comp, "hashes");
+    for (int h = cra_json_first(d, hs); h >= 0; h = cra_json_next(d, h)) {
+        const char *a = cra_json_str(d, cra_json_get(d, h, "alg"));
+        const char *c = cra_json_str(d, cra_json_get(d, h, "content"));
+        if (a && c && strcmp(a, alg) == 0 && strlen(c) == strlen(hex)) {
+            size_t i = 0;
+            while (c[i] && tolower((unsigned char)c[i]) == tolower((unsigned char)hex[i])) i++;
+            if (!c[i]) return 1;
+        }
+    }
     return 0;
 }
 
@@ -386,40 +302,44 @@ static void add_vex_pair(vex_pair_t *pairs, int *n, const char *cve, const char 
     (*n)++;
 }
 
-/* Extract component name + optional version from the "components" array.
- * Root component (metadata) is intentionally excluded. */
-static int collect_components(const char *json, char names[][200],
+/* Extract name + optional version + purl of every component in the
+ * top-level "components" array, including nested "components" of a
+ * component. Root component (metadata) is intentionally excluded.
+ * Returns the count, or -1 when there are more than cap components or a
+ * field is malformed (fail closed instead of skipping components). */
+static int components_walk(const cra_json_t *d, int arr, char names[][200],
+                           char versions[][128], char purls[][512],
+                           int *has_version, int cap, int *n) {
+    for (int c = cra_json_first(d, arr); c >= 0; c = cra_json_next(d, c)) {
+        int sub;
+        if (cra_json_type(d, c) != CRA_JOBJ) return -1;
+        if (cra_json_get(d, c, "name") >= 0) {
+            if (*n >= cap) return -1;
+            if (!member_str(d, c, "name", names[*n], 200) ||
+                cra_json_copy(d, c, "version", versions[*n], 128) < 0 ||
+                cra_json_copy(d, c, "purl", purls[*n], 512) < 0)
+                return -1;
+            has_version[*n] = versions[*n][0] != '\0';
+            (*n)++;
+        }
+        sub = cra_json_get(d, c, "components");
+        if (sub >= 0) {
+            if (cra_json_type(d, sub) != CRA_JARR) return -1;
+            if (components_walk(d, sub, names, versions, purls, has_version, cap, n) != 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static int collect_components(const cra_json_t *d, char names[][200],
                               char versions[][128], char purls[][512],
                               int *has_version, int cap) {
-    const char *sec = strstr(json, "\"components\"");
-    const char *p;
     int n = 0;
-    if (!sec) return 0;
-    p = sec;
-    while (n < cap) {
-        const char *ref = strstr(p, "\"bom-ref\"");
-        const char *npos, *nextref;
-        if (!ref) break;
-        npos = strstr(ref, "\"name\"");
-        if (!npos) break;
-        nextref = strstr(ref + 9, "\"bom-ref\"");
-        if (nextref && nextref < npos) { p = nextref; continue; }
-        if (extract_string(npos, "name", names[n], 200)) {
-            versions[n][0] = '\0';
-            purls[n][0] = '\0';
-            has_version[n] = 0;
-            const char *vpos = strstr(npos, "\"version\"");
-            if (vpos && (!nextref || vpos < nextref)) {
-                if (extract_string(vpos, "version", versions[n], 128) && versions[n][0])
-                    has_version[n] = 1;
-            }
-            const char *ppos = strstr(npos, "\"purl\"");
-            if (ppos && (!nextref || ppos < nextref))
-                extract_string(ppos, "purl", purls[n], 512);
-            n++;
-        }
-        p = npos + 6;
-    }
+    int arr = cra_json_get(d, d->root, "components");
+    if (arr < 0) return 0;
+    if (components_walk(d, arr, names, versions, purls, has_version, cap, &n) != 0)
+        return -1;
     return n;
 }
 
@@ -465,25 +385,17 @@ static int name_matches_product(const char *comp, const char *product) {
 
 /* Walk CISA KEV JSON vulnerabilities: for each CVE whose product/vendor
  * matches an SBOM component, require a clearing VEX verdict. */
-static void kev_check(const char *kjson, char names[][200], int nnames,
+static void kev_check(const cra_json_t *kd, char names[][200], int nnames,
                       const vex_pair_t *vex, int nvex,
                       int *out_entries, int *out_matched, int *out_failed) {
     int entries = 0, matched = 0, failed = 0;
-    const char *p = kjson;
-    while ((p = strstr(p, "\"cveID\"")) != NULL) {
-        char cve[64] = "", product[128] = "";
-        const char *next;
-        if (!extract_string(p, "cveID", cve, sizeof cve)) { p += 7; continue; }
+    int vulns = cra_json_get(kd, kd->root, "vulnerabilities");
+    for (int e = cra_json_first(kd, vulns); e >= 0; e = cra_json_next(kd, e)) {
+        char cve[64] = "", product[1024] = "";
+        if (!member_str(kd, e, "cveID", cve, sizeof cve)) continue;
         entries++;
-        next = strstr(p + 7, "\"cveID\"");
-        const char *pp = strstr(p, "\"product\"");
-        if (pp && (!next || pp < next))
-            extract_string(pp, "product", product, sizeof product);
-        if (!product[0]) {
-            const char *vp = strstr(p, "\"vendorProject\"");
-            if (vp && (!next || vp < next))
-                extract_string(vp, "vendorProject", product, sizeof product);
-        }
+        if (!member_str(kd, e, "product", product, sizeof product) || !product[0])
+            member_str(kd, e, "vendorProject", product, sizeof product);
         if (product[0]) {
             for (int i = 0; i < nnames; i++) {
                 if (!name_matches_product(names[i], product)) continue;
@@ -505,7 +417,6 @@ static void kev_check(const char *kjson, char names[][200], int nnames,
                 }
             }
         }
-        p += 7;
     }
     *out_entries = entries;
     *out_matched = matched;
@@ -1031,7 +942,7 @@ int cmd_check(int argc, char **argv) {
                        "--min-signatures requires %d\n", sig_valid, sbom, min_sigs);
             else
                 sf_fail("CRA-SIGNATURE", "check: FAIL — signature verification failed for %s\n", sbom);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_VERIFY_FAIL;
         }
         sig_verified = 1;
@@ -1055,52 +966,53 @@ int cmd_check(int argc, char **argv) {
                 }
             }
             if (missing > 0) {
-                free(json);
+                free_sbom(json);
                 return CRA_EXIT_POLICY_FAIL;
             }
         }
     }
-    if (!json_valid(json)) {
+    if (cra_json_parse(&g_sbom, json, sbom_len, 0) != 0) {
         sf_fail("CRA-SBOM", "check: FAIL — SBOM %s is not valid JSON\n", sbom);
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
+    g_sbom_ok = 1;
     char fmt[64] = "", spec[32] = "";
-    if (!extract_string(json, "bomFormat", fmt, sizeof(fmt)) ||
+    if (!member_str(&g_sbom, g_sbom.root, "bomFormat", fmt, sizeof(fmt)) ||
         strcmp(fmt, "CycloneDX") != 0) {
         sf_fail("CRA-SBOM", "check: FAIL — %s is not a CycloneDX BOM\n", sbom);
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
-    if (!extract_string(json, "specVersion", spec, sizeof(spec)) ||
+    if (!member_str(&g_sbom, g_sbom.root, "specVersion", spec, sizeof(spec)) ||
         strcmp(spec, "1.6") != 0) {
         sf_fail("CRA-SBOM", "check: FAIL — specVersion '%s' != 1.6\n", spec);
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
-    if (!strstr(json, "\"components\"")) {
+    if (cra_json_type(&g_sbom, cra_json_get(&g_sbom, g_sbom.root, "components")) != CRA_JARR) {
         sf_fail("CRA-SBOM", "check: FAIL — SBOM has no components array\n");
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
 
     static char refs[MAX_COMPONENTS][160];
-    int nrefs = collect_bom_refs(json, refs, MAX_COMPONENTS);
+    int nrefs = collect_bom_refs(&g_sbom, refs, MAX_COMPONENTS);
     if (nrefs < 0) {
         sf_fail("CRA-SBOM", "check: FAIL — duplicate or malformed bom-ref in %s\n", sbom);
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     /* root + at least one component */
     if (nrefs < 2) {
         sf_fail("CRA-SBOM", "check: FAIL — SBOM lists no components (empty graph is not evidence)\n");
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
     int nhashes = 0;
-    if (validate_hashes(json, &nhashes) != 0) {
+    if (validate_hashes(&g_sbom, &nhashes) != 0) {
         sf_fail("CRA-SBOM", "check: FAIL — malformed or unknown-algorithm hash in %s\n", sbom);
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
 
@@ -1108,25 +1020,25 @@ int cmd_check(int argc, char **argv) {
         char sha256[65] = "", sha512[129] = "";
         if (cra_hash_file(binary, sha256, sha512) != 0) {
             sf_fail("CRA-SBOM", "check: FAIL — cannot hash binary %s\n", binary);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
-        if (!strstr(json, sha256)) {
+        if (!root_hash_matches(&g_sbom, "SHA-256", sha256)) {
             sf_fail("CRA-SBOM", "check: FAIL — SBOM root SHA-256 does not match binary %s "
                    "(SBOM not bound to this artifact)\n", binary);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
-        if (!strstr(json, sha512)) {
+        if (!root_hash_matches(&g_sbom, "SHA-512", sha512)) {
             sf_fail("CRA-SBOM", "check: FAIL — SBOM root SHA-512 does not match binary %s\n", binary);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         struct stat s_st, b_st;
         if (stat(sbom, &s_st) == 0 && stat(binary, &b_st) == 0 &&
             s_st.st_mtime < b_st.st_mtime) {
             sf_fail("CRA-SBOM", "check: FAIL — SBOM is older than binary %s (stale evidence)\n", binary);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
     }
@@ -1138,45 +1050,57 @@ int cmd_check(int argc, char **argv) {
         char *vjson = read_file(vex, &vlen);
         if (!vjson) {
             sf_fail("CRA-VEX", "check: FAIL — VEX %s missing or unreadable\n", vex);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
-        int ok = json_valid(vjson);
+        cra_json_t vd;
+        int ok = cra_json_parse(&vd, vjson, vlen, 0) == 0;
         if (ok) {
-            if (strstr(vjson, "\"statements\"")) {
-                /* OpenVEX: statements[].vulnerability.name + statements[].status */
-                const char *p = vjson;
-                while ((p = strstr(p, "\"vulnerability\"")) != NULL && nvex < MAX_VEX_PAIRS) {
-                    const char *next = strstr(p + 15, "\"vulnerability\"");
-                    const char *end = next ? next : p + strlen(p);
+            int stm = cra_json_get(&vd, vd.root, "statements");
+            int vul = cra_json_get(&vd, vd.root, "vulnerabilities");
+            if (stm >= 0) {
+                /* OpenVEX: statements[].vulnerability(.name) + statements[].status */
+                if (cra_json_type(&vd, stm) != CRA_JARR) ok = 0;
+                for (int st = cra_json_first(&vd, stm); ok && st >= 0;
+                     st = cra_json_next(&vd, st)) {
                     char cve[64] = "", status[64] = "";
-                    const char *np = strstr(p, "\"name\"");
-                    const char *sp = strstr(p, "\"status\"");
-                    if (np && np < end) extract_string(np, "name", cve, sizeof cve);
-                    if (sp && sp < end) extract_string(sp, "status", status, sizeof status);
-                    if (cve[0] && status[0]) add_vex_pair(vpairs, &nvex, cve, status);
-                    if (!next) break;
-                    p = next;
+                    int vn = cra_json_get(&vd, st, "vulnerability");
+                    if (cra_json_type(&vd, vn) == CRA_JOBJ) {
+                        if (cra_json_copy(&vd, vn, "name", cve, sizeof cve) < 0) ok = 0;
+                    } else if (vn >= 0) {
+                        const char *v = cra_json_str(&vd, vn);
+                        if (!v || strlen(v) >= sizeof cve) ok = 0;
+                        else snprintf(cve, sizeof cve, "%s", v);
+                    }
+                    if (cra_json_copy(&vd, st, "status", status, sizeof status) < 0) ok = 0;
+                    if (ok && cve[0] && status[0]) {
+                        if (nvex >= MAX_VEX_PAIRS) ok = 0;
+                        else add_vex_pair(vpairs, &nvex, cve, status);
+                    }
                 }
-            } else {
+            } else if (vul >= 0) {
                 /* CycloneDX VEX: {"vulnerabilities":[{"id":"CVE-...", "analysis":{"state":"..."}}]} */
-                const char *p = vjson;
-                while ((p = strstr(p, "\"id\"")) != NULL && nvex < MAX_VEX_PAIRS) {
+                if (cra_json_type(&vd, vul) != CRA_JARR) ok = 0;
+                for (int v = cra_json_first(&vd, vul); ok && v >= 0;
+                     v = cra_json_next(&vd, v)) {
                     char id[64] = "", state[64] = "";
-                    if (!extract_string(p, "id", id, sizeof id)) { p += 4; continue; }
-                    const char *next = strstr(p + 4, "\"id\"");
-                    const char *sp = strstr(p, "\"state\"");
-                    if (sp && (!next || sp < next))
-                        extract_string(sp, "state", state, sizeof state);
-                    if (id[0] && state[0]) add_vex_pair(vpairs, &nvex, id, state);
-                    p += 4;
+                    int an = cra_json_get(&vd, v, "analysis");
+                    if (cra_json_copy(&vd, v, "id", id, sizeof id) < 0 ||
+                        (an >= 0 && cra_json_copy(&vd, an, "state", state, sizeof state) < 0))
+                        ok = 0;
+                    if (ok && id[0] && state[0]) {
+                        if (nvex >= MAX_VEX_PAIRS) ok = 0;
+                        else add_vex_pair(vpairs, &nvex, id, state);
+                    }
                 }
             }
+            cra_json_free(&vd);
         }
         free(vjson);
         if (!ok) {
-            sf_fail("CRA-VEX", "check: FAIL — VEX %s is not valid JSON\n", vex);
-            free(json);
+            sf_fail("CRA-VEX", "check: FAIL — VEX %s is not valid JSON or has a "
+                    "malformed or oversized statement\n", vex);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
     }
@@ -1196,20 +1120,22 @@ int cmd_check(int argc, char **argv) {
                 while (*line == ' ' || *line == '\t' || *line == '\r') line++;
                 if (!*line) continue;
                 lines++;
-                if (!json_valid(line) || !strstr(line, "\"cve\"") ||
-                    !strstr(line, "\"verdict\"")) bad = 1;
-                else {
-                    char cve[32] = "", verdict[32] = "";
-                    if (cra_json_get_string(line, "cve", cve, sizeof cve) &&
-                        cra_json_get_string(line, "verdict", verdict, sizeof verdict))
-                        add_vex_pair(vpairs, &nvex, cve, verdict);
-                }
+                cra_json_t ld;
+                char cve[32] = "", verdict[32] = "";
+                if (cra_json_parse(&ld, line, strlen(line), 4096) != 0) { bad = 1; continue; }
+                if (cra_json_copy(&ld, ld.root, "cve", cve, sizeof cve) != 1 ||
+                    cra_json_copy(&ld, ld.root, "verdict", verdict, sizeof verdict) != 1 ||
+                    nvex >= MAX_VEX_PAIRS)
+                    bad = 1;
+                else
+                    add_vex_pair(vpairs, &nvex, cve, verdict);
+                cra_json_free(&ld);
             }
             free(store);
             if (bad) {
                 sf_fail("CRA-VEX", "check: FAIL — VEX store .crakit/vex.jsonl is malformed "
                        "(refusing to ignore triage evidence)\n");
-                free(json);
+                free_sbom(json);
                 return CRA_EXIT_POLICY_FAIL;
             }
             if (lines > 0) { vex = ".crakit/vex.jsonl"; vex_from_store = 1; }
@@ -1218,15 +1144,22 @@ int cmd_check(int argc, char **argv) {
     if (policy_loaded && policy.has_require_vex && policy.require_vex && !vex) {
         sf_fail("CRA-POLICY", "check: FAIL — policy %s requires VEX evidence "
                 "(--vex FILE or non-empty .crakit/vex.jsonl)\n", policy_name);
-        free(json);
+        free_sbom(json);
         return CRA_EXIT_POLICY_FAIL;
     }
 
     /* Component list (name, optional version, purl) used for matching. */
-    static char comp_names[512][200], comp_versions[512][128], comp_purls[512][512];
-    static int comp_has_version[512];
-    int ncomp = collect_components(json, comp_names, comp_versions, comp_purls,
-                                   comp_has_version, 512);
+    static char comp_names[MAX_COMPONENTS][200], comp_versions[MAX_COMPONENTS][128],
+        comp_purls[MAX_COMPONENTS][512];
+    static int comp_has_version[MAX_COMPONENTS];
+    int ncomp = collect_components(&g_sbom, comp_names, comp_versions, comp_purls,
+                                   comp_has_version, MAX_COMPONENTS);
+    if (ncomp < 0) {
+        sf_fail("CRA-SBOM", "check: FAIL — SBOM %s has a malformed component or more "
+                "than %d components\n", sbom, MAX_COMPONENTS);
+        free_sbom(json);
+        return CRA_EXIT_POLICY_FAIL;
+    }
 
     if (policy_loaded &&
         (policy.has_allowed_licenses || policy.has_denied_licenses)) {
@@ -1234,11 +1167,11 @@ int cmd_check(int argc, char **argv) {
         if (policy_license_scan(json, &policy, &lviol) != 0) {
             sf_fail("CRA-POLICY", "check: FAIL — policy %s: cannot parse SBOM "
                     "component licenses\n", policy_name);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (lviol > 0) {
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
     }
@@ -1253,25 +1186,27 @@ int cmd_check(int argc, char **argv) {
     if (kev) {
         size_t klen = 0;
         char *kjson = cra_read_file(kev, CHECK_CAP, &klen);
-        if (!kjson || !json_valid(kjson)) {
+        cra_json_t kd;
+        if (!kjson || cra_json_parse(&kd, kjson, klen, 0) != 0) {
             sf_fail("CRA-KEV", "check: FAIL — KEV snapshot %s missing or not valid JSON\n", kev);
-            free(kjson); free(json);
+            free(kjson); free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         char kdate[32] = "";
-        if (!cra_json_get_string(kjson, "dateReleased", kdate, sizeof(kdate)) &&
-            !cra_json_get_string(kjson, "date", kdate, sizeof(kdate))) {
+        const char *kd_date = cra_json_str(&kd, cra_json_get(&kd, kd.root, "dateReleased"));
+        if (!kd_date) kd_date = cra_json_str(&kd, cra_json_get(&kd, kd.root, "date"));
+        if (!kd_date) {
             sf_fail("CRA-KEV", "check: FAIL — KEV snapshot %s has no dateReleased/date; "
                    "staleness cannot be assessed\n", kev);
-            free(kjson); free(json);
+            cra_json_free(&kd); free(kjson); free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
-        kdate[10] = '\0';
+        snprintf(kdate, 11, "%s", kd_date);
         char today[11]; cra_today(today);
         kev_age = cra_days_between(kdate, today);
         if (kev_age < 0) {
             sf_fail("CRA-KEV", "check: FAIL — KEV snapshot date %s unparseable\n", kdate);
-            free(kjson); free(json);
+            cra_json_free(&kd); free(kjson); free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         int policy_stale = policy_loaded && policy.has_max_kev_age_days &&
@@ -1280,14 +1215,14 @@ int cmd_check(int argc, char **argv) {
         if (policy_stale && (!strict_stale || policy.max_kev_age_days < 30)) {
             sf_fail("CRA-POLICY", "check: FAIL — KEV snapshot is %ld days old "
                     "(policy max %d days)\n", kev_age, policy.max_kev_age_days);
-            free(kjson); free(json);
+            cra_json_free(&kd); free(kjson); free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (kev_age > 30) {
             sf_level(strict ? "error" : "warning", "CRA-KEV", "check: %s — KEV snapshot is %ld days old (>30d)%s\n",
                    strict ? "FAIL (--strict)" : "WARN", kev_age,
                    strict ? "" : "; refresh the snapshot");
-            if (strict) { free(kjson); free(json); return CRA_EXIT_POLICY_FAIL; }
+            if (strict) { cra_json_free(&kd); free(kjson); free_sbom(json); return CRA_EXIT_POLICY_FAIL; }
         }
         if (vuln) {
             if (vuln_check_kev_osv(vuln, kjson, comp_names, comp_versions, comp_purls,
@@ -1295,19 +1230,20 @@ int cmd_check(int argc, char **argv) {
                                    &kev_entries, &kev_matched, &kev_failed,
                                    vuln_report, NULL) != 0) {
                 sf_fail("CRA-KEV", "check: FAIL — cannot resolve KEV CVEs through OSV records (%s)\n", vuln);
-                free(kjson); free(json);
+                cra_json_free(&kd); free(kjson); free_sbom(json);
                 return CRA_EXIT_POLICY_FAIL;
             }
         } else {
-            kev_check(kjson, comp_names, ncomp, vpairs, nvex,
+            kev_check(&kd, comp_names, ncomp, vpairs, nvex,
                       &kev_entries, &kev_matched, &kev_failed);
         }
+        cra_json_free(&kd);
         free(kjson);
         if (kev_failed > 0) {
             sf_fail("CRA-KEV", "check: FAIL — %d KEV-matched CVE(s) not cleared by VEX "
                    "(%d KEV entries, %d component match(es))\n",
                    kev_failed, kev_entries, kev_matched);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
     }
@@ -1319,19 +1255,19 @@ int cmd_check(int argc, char **argv) {
                             vpairs, nvex, &vuln_entries, &vuln_matched, &vuln_failed,
                             vuln_report, NULL) != 0) {
             sf_fail("CRA-VULN", "check: FAIL — vulnerability file %s unreadable or invalid OSV JSON\n", vuln);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
         if (vuln_failed > 0) {
             sf_fail("CRA-VULN", "check: FAIL — %d vulnerability match(es) not cleared by VEX "
                    "(%d records, %d component match(es))\n",
                    vuln_failed, vuln_entries, vuln_matched);
-            free(json);
+            free_sbom(json);
             return CRA_EXIT_POLICY_FAIL;
         }
     }
 
-    free(json);
+    free_sbom(json);
 
     char sig_note[96] = "";
     if (sig_verified)

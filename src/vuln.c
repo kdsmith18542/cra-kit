@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
  * vuln.c — offline OSV-style vulnerability matching with version ranges.
- * Small self-contained JSON parser (bounded node pool + depth cap),
+ * JSON is read with the shared strict parser (json.h);
  * no external dependencies.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -11,211 +11,17 @@
 #include <ctype.h>
 #include "vuln.h"
 #include "util.h"
+#include "json.h"
 
 #define VULN_MAX_RECORDS 4096
 #define VULN_FILE_CAP (64u * 1024u * 1024u)
 
-/* ---- minimal JSON DOM ---- */
-enum { J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ };
-typedef struct {
-    int type;
-    char *s;     /* string/number value (owned) */
-    char *key;   /* object member key (owned) */
-    int first;   /* first child / -1 */
-    int next;    /* next sibling / -1 */
-} jv_t;
-
-typedef struct {
-    const char *p;
-    jv_t *pool;
-    int n, cap;
-    int err;
-    int depth;
-} jp_t;
-
-static void jskip(jp_t *j) {
-    while (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r') j->p++;
-}
-
-static int jnew(jp_t *j, int type, char *s, char *key) {
-    if (j->err || j->n >= j->cap) {
-        free(s); free(key);
-        j->err = 1;
-        return -1;
-    }
-    int i = j->n++;
-    j->pool[i].type = type;
-    j->pool[i].s = s;
-    j->pool[i].key = key;
-    j->pool[i].first = -1;
-    j->pool[i].next = -1;
-    return i;
-}
-
-static char *jstring_raw(jp_t *j) {
-    if (*j->p != '"') { j->err = 1; return NULL; }
-    j->p++;
-    size_t cap = 64, len = 0;
-    char *out = malloc(cap);
-    if (!out) { j->err = 1; return NULL; }
-    while (*j->p && *j->p != '"') {
-        unsigned char c = (unsigned char)*j->p++;
-        if (c == '\\') {
-            char e = *j->p;
-            if (!e) break;
-            j->p++;
-            switch (e) {
-            case 'n': c = '\n'; break;
-            case 't': c = '\t'; break;
-            case 'r': c = '\r'; break;
-            case 'b': c = '\b'; break;
-            case 'f': c = '\f'; break;
-            case 'u': {
-                unsigned int v = 0;
-                for (int k = 0; k < 4; k++) {
-                    unsigned char h = (unsigned char)*j->p;
-                    if (!isxdigit(h)) { j->err = 1; free(out); return NULL; }
-                    v = (v << 4) | (unsigned int)(h <= '9' ? h - '0' : ((h | 32) - 'a' + 10));
-                    j->p++;
-                }
-                c = v < 0x80 ? (unsigned char)v : '?';
-                break;
-            }
-            default: c = (unsigned char)e; break;
-            }
-        }
-        if (len + 2 > cap) {
-            if (cap > (1u << 20)) { j->err = 1; free(out); return NULL; }
-            cap *= 2;
-            char *nb = realloc(out, cap);
-            if (!nb) { j->err = 1; free(out); return NULL; }
-            out = nb;
-        }
-        out[len++] = (char)c;
-    }
-    if (*j->p != '"') { j->err = 1; free(out); return NULL; }
-    j->p++;
-    out[len] = '\0';
-    return out;
-}
-
-static int jparse_value(jp_t *j, int *out);
-
-static int jparse_obj(jp_t *j, int *out) {
-    j->p++; /* '{' */
-    int obj = jnew(j, J_OBJ, NULL, NULL);
-    if (obj < 0) return -1;
-    int last = -1;
-    jskip(j);
-    if (*j->p == '}') { j->p++; *out = obj; return 0; }
-    for (;;) {
-        jskip(j);
-        if (*j->p != '"') { j->err = 1; return -1; }
-        char *key = jstring_raw(j);
-        if (!key) return -1;
-        jskip(j);
-        if (*j->p != ':') { free(key); j->err = 1; return -1; }
-        j->p++;
-        int val = -1;
-        if (jparse_value(j, &val) != 0) { free(key); return -1; }
-        j->pool[val].key = key;
-        if (last < 0) j->pool[obj].first = val; else j->pool[last].next = val;
-        last = val;
-        jskip(j);
-        if (*j->p == ',') { j->p++; continue; }
-        if (*j->p == '}') { j->p++; *out = obj; return 0; }
-        j->err = 1;
-        return -1;
-    }
-}
-
-static int jparse_arr(jp_t *j, int *out) {
-    j->p++; /* '[' */
-    int arr = jnew(j, J_ARR, NULL, NULL);
-    if (arr < 0) return -1;
-    int last = -1;
-    jskip(j);
-    if (*j->p == ']') { j->p++; *out = arr; return 0; }
-    for (;;) {
-        int val = -1;
-        if (jparse_value(j, &val) != 0) return -1;
-        if (last < 0) j->pool[arr].first = val; else j->pool[last].next = val;
-        last = val;
-        jskip(j);
-        if (*j->p == ',') { j->p++; continue; }
-        if (*j->p == ']') { j->p++; *out = arr; return 0; }
-        j->err = 1;
-        return -1;
-    }
-}
-
-static int jparse_value(jp_t *j, int *out) {
-    jskip(j);
-    if (j->err) return -1;
-    if (++j->depth > 100) { j->err = 1; return -1; }
-    int rc = -1;
-    char c = *j->p;
-    if (c == '{') {
-        rc = jparse_obj(j, out);
-    } else if (c == '[') {
-        rc = jparse_arr(j, out);
-    } else if (c == '"') {
-        char *s = jstring_raw(j);
-        if (s) {
-            int i = jnew(j, J_STR, s, NULL);
-            if (i >= 0) { *out = i; rc = 0; }
-        }
-    } else if (c == '-' || isdigit((unsigned char)c)) {
-        const char *st = j->p;
-        if (*j->p == '-') j->p++;
-        while (isdigit((unsigned char)*j->p)) j->p++;
-        if (*j->p == '.') { j->p++; while (isdigit((unsigned char)*j->p)) j->p++; }
-        if (*j->p == 'e' || *j->p == 'E') {
-            j->p++;
-            if (*j->p == '+' || *j->p == '-') j->p++;
-            while (isdigit((unsigned char)*j->p)) j->p++;
-        }
-        size_t n = (size_t)(j->p - st);
-        char *s = malloc(n + 1);
-        if (!s) { j->err = 1; }
-        else {
-            memcpy(s, st, n); s[n] = '\0';
-            int i = jnew(j, J_NUM, s, NULL);
-            if (i >= 0) { *out = i; rc = 0; }
-        }
-    } else if (!strncmp(j->p, "true", 4)) {
-        j->p += 4;
-        int i = jnew(j, J_BOOL, NULL, NULL);
-        if (i >= 0) { *out = i; rc = 0; }
-    } else if (!strncmp(j->p, "false", 5)) {
-        j->p += 5;
-        int i = jnew(j, J_BOOL, NULL, NULL);
-        if (i >= 0) { *out = i; rc = 0; }
-    } else if (!strncmp(j->p, "null", 4)) {
-        j->p += 4;
-        int i = jnew(j, J_NULL, NULL, NULL);
-        if (i >= 0) { *out = i; rc = 0; }
-    }
-    j->depth--;
-    return rc;
-}
-
-static void jfree(jp_t *j) {
-    for (int i = 0; i < j->n; i++) { free(j->pool[i].s); free(j->pool[i].key); }
-    free(j->pool);
-}
-
-static int jfind(const jp_t *j, int obj, const char *key) {
-    if (obj < 0 || j->pool[obj].type != J_OBJ) return -1;
-    for (int c = j->pool[obj].first; c >= 0; c = j->pool[c].next)
-        if (j->pool[c].key && strcmp(j->pool[c].key, key) == 0) return c;
-    return -1;
-}
-
-static const char *jstr(const jp_t *j, int node) {
-    if (node < 0 || j->pool[node].type != J_STR) return NULL;
-    return j->pool[node].s;
-}
+/* JSON reading uses the shared strict parser (json.h). */
+typedef cra_json_t jp_t;
+#define J_ARR CRA_JARR
+#define J_OBJ CRA_JOBJ
+static int jfind(const jp_t *j, int obj, const char *key) { return cra_json_get(j, obj, key); }
+static const char *jstr(const jp_t *j, int node) { return cra_json_str(j, node); }
 
 /* ---- version comparison ---- */
 static int lower_ch(int c) {
@@ -282,8 +88,8 @@ static int pkg_matches(const char *comp, const char *pkg) {
 }
 
 static int ver_in_list(const jp_t *j, int arr, const char *ver) {
-    if (arr < 0 || j->pool[arr].type != J_ARR) return 0;
-    for (int c = j->pool[arr].first; c >= 0; c = j->pool[c].next) {
+    if (arr < 0 || j->nodes[arr].type != J_ARR) return 0;
+    for (int c = j->nodes[arr].first; c >= 0; c = j->nodes[c].next) {
         const char *s = jstr(j, c);
         if (s && strcmp(s, ver) == 0) return 1;
     }
@@ -294,7 +100,7 @@ static int range_affects(const jp_t *j, int range, const char *ver) {
     int events = jfind(j, range, "events");
     if (events < 0) return 0;
     int affected = 0;
-    for (int e = j->pool[events].first; e >= 0; e = j->pool[e].next) {
+    for (int e = j->nodes[events].first; e >= 0; e = j->nodes[e].next) {
         int intro = jfind(j, e, "introduced");
         int fixed = jfind(j, e, "fixed");
         int last = jfind(j, e, "last_affected");
@@ -315,11 +121,11 @@ static int range_affects(const jp_t *j, int range, const char *ver) {
 static int vuln_affects_version(const jp_t *j, int aff, const char *ver) {
     int versions = jfind(j, aff, "versions");
     int ranges = jfind(j, aff, "ranges");
-    int has_v = versions >= 0 && j->pool[versions].type == J_ARR && j->pool[versions].first >= 0;
-    int has_r = ranges >= 0 && j->pool[ranges].type == J_ARR && j->pool[ranges].first >= 0;
+    int has_v = versions >= 0 && j->nodes[versions].type == J_ARR && j->nodes[versions].first >= 0;
+    int has_r = ranges >= 0 && j->nodes[ranges].type == J_ARR && j->nodes[ranges].first >= 0;
     if (has_v && ver_in_list(j, versions, ver)) return 1;
     if (has_r) {
-        for (int r = j->pool[ranges].first; r >= 0; r = j->pool[r].next)
+        for (int r = j->nodes[ranges].first; r >= 0; r = j->nodes[r].next)
             if (range_affects(j, r, ver)) return 1;
     }
     if (!has_v && !has_r) return 1; /* no version constraints: affects all */
@@ -495,8 +301,8 @@ static int record_ids(const jp_t *j, int rec, const char **ids, int max_ids) {
     const char *id = jstr(j, jfind(j, rec, "id"));
     if (id && nids < max_ids) ids[nids++] = id;
     int al = jfind(j, rec, "aliases");
-    if (al >= 0 && j->pool[al].type == J_ARR) {
-        for (int c = j->pool[al].first; c >= 0 && nids < max_ids; c = j->pool[c].next) {
+    if (al >= 0 && j->nodes[al].type == J_ARR) {
+        for (int c = j->nodes[al].first; c >= 0 && nids < max_ids; c = j->nodes[c].next) {
             const char *s = jstr(j, c);
             if (s) ids[nids++] = s;
         }
@@ -521,33 +327,28 @@ typedef struct {
 } vuln_db_t;
 
 static void db_free(vuln_db_t *db, char *text) {
-    jfree(&db->j);
+    cra_json_free(&db->j);
     free(text);
 }
 
 static int db_load(const char *path, char **text_out, vuln_db_t *db) {
     size_t len = 0;
     char *text = cra_read_file(path, VULN_FILE_CAP, &len);
-    int root = -1;
+    int root;
     memset(db, 0, sizeof *db);
     if (!text) return -1;
-    db->j.p = text;
-    db->j.cap = 65536;
-    db->j.pool = malloc(sizeof(jv_t) * (size_t)db->j.cap);
-    if (!db->j.pool) { free(text); return -1; }
-    if (jparse_value(&db->j, &root) != 0) { db_free(db, text); return -1; }
-    jskip(&db->j);
-    if (*db->j.p != '\0') { db_free(db, text); return -1; }
-    if (db->j.pool[root].type == J_ARR) {
-        for (int c = db->j.pool[root].first; c >= 0; c = db->j.pool[c].next) {
+    if (cra_json_parse(&db->j, text, len, 0) != 0) { free(text); return -1; }
+    root = db->j.root;
+    if (db->j.nodes[root].type == J_ARR) {
+        for (int c = db->j.nodes[root].first; c >= 0; c = db->j.nodes[c].next) {
             if (db->nrec >= VULN_MAX_RECORDS) { db_free(db, text); return -1; }
             db->records[db->nrec++] = c;
         }
-    } else if (db->j.pool[root].type == J_OBJ) {
+    } else if (db->j.nodes[root].type == J_OBJ) {
         int va = jfind(&db->j, root, "vulns");
         if (va < 0) va = jfind(&db->j, root, "vulnerabilities");
-        if (va >= 0 && db->j.pool[va].type == J_ARR) {
-            for (int c = db->j.pool[va].first; c >= 0; c = db->j.pool[c].next) {
+        if (va >= 0 && db->j.nodes[va].type == J_ARR) {
+            for (int c = db->j.nodes[va].first; c >= 0; c = db->j.nodes[c].next) {
                 if (db->nrec >= VULN_MAX_RECORDS) { db_free(db, text); return -1; }
                 db->records[db->nrec++] = c;
             }
@@ -576,10 +377,10 @@ static int record_severity(const jp_t *j, int rec, char *out, size_t out_sz) {
     if (!out_sz) return 0;
     out[0] = '\0';
     sev_arr = jfind(j, rec, "severity");
-    if (sev_arr >= 0 && j->pool[sev_arr].type == J_ARR) {
-        for (int c = j->pool[sev_arr].first; c >= 0; c = j->pool[c].next) {
+    if (sev_arr >= 0 && j->nodes[sev_arr].type == J_ARR) {
+        for (int c = j->nodes[sev_arr].first; c >= 0; c = j->nodes[c].next) {
             const char *type, *score;
-            if (j->pool[c].type != J_OBJ) continue;
+            if (j->nodes[c].type != J_OBJ) continue;
             type = jstr(j, jfind(j, c, "type"));
             score = jstr(j, jfind(j, c, "score"));
             if (!type && !score) continue;
@@ -595,7 +396,7 @@ static int record_severity(const jp_t *j, int rec, char *out, size_t out_sz) {
         }
     }
     ds = jfind(j, rec, "database_specific");
-    if (ds >= 0 && j->pool[ds].type == J_OBJ) {
+    if (ds >= 0 && j->nodes[ds].type == J_OBJ) {
         const char *s = jstr(j, jfind(j, ds, "severity"));
         if (s && *s) {
             snprintf(out, out_sz, "%s", s);
@@ -625,13 +426,13 @@ static void eval_db(const vuln_db_t *db,
         withdrawn = jstr(j, jfind(j, rec, "withdrawn"));
         if (withdrawn && *withdrawn) { (*entries)++; continue; }
         affected = jfind(j, rec, "affected");
-        if (affected < 0 || j->pool[affected].type != J_ARR) continue;
+        if (affected < 0 || j->nodes[affected].type != J_ARR) continue;
         (*entries)++;
         if (record_severity(j, rec, sev, sizeof sev))
             snprintf(sev_suffix, sizeof sev_suffix, " [severity: %s]", sev);
         else
             sev_suffix[0] = '\0';
-        for (int a = j->pool[affected].first; a >= 0; a = j->pool[a].next) {
+        for (int a = j->nodes[affected].first; a >= 0; a = j->nodes[a].next) {
             int pkg = jfind(j, a, "package");
             const char *pname, *eco;
             if (pkg < 0) continue;
@@ -703,32 +504,26 @@ int vuln_check_kev_osv(const char *vuln_path, const char *kev_json,
                        const vex_pair_t *vex, int nvex,
                        int *out_entries, int *out_matched, int *out_failed,
                        vuln_report_fn report, void *report_ud) {
-    char (*filter)[64];
+    char (*filter)[64] = NULL;
     int nfilter = 0, rc;
     char *text = NULL;
     vuln_db_t db;
     jp_t kj;
-    int root = -1, vulns;
+    int vulns;
 
     *out_entries = *out_matched = *out_failed = 0;
-    filter = malloc(sizeof(char[64]) * 4096);
-    if (!filter) return -1;
-    memset(&kj, 0, sizeof kj);
-    kj.p = kev_json;
-    kj.cap = 65536;
-    kj.pool = malloc(sizeof(jv_t) * (size_t)kj.cap);
-    if (!kj.pool) { free(filter); return -1; }
-    if (jparse_value(&kj, &root) != 0) { jfree(&kj); free(filter); return -1; }
-    jskip(&kj);
-    if (*kj.p != '\0') { jfree(&kj); free(filter); return -1; }
-    vulns = jfind(&kj, root, "vulnerabilities");
-    if (vulns >= 0 && kj.pool[vulns].type == J_ARR) {
-        for (int c = kj.pool[vulns].first; c >= 0 && nfilter < 4096; c = kj.pool[c].next) {
+    if (cra_json_parse(&kj, kev_json, strlen(kev_json), 0) != 0) return -1;
+    vulns = jfind(&kj, kj.root, "vulnerabilities");
+    if (vulns >= 0 && kj.nodes[vulns].type == J_ARR) {
+        int total = cra_json_count(&kj, vulns);
+        filter = malloc(sizeof(char[64]) * (size_t)(total ? total : 1));
+        if (!filter) { cra_json_free(&kj); return -1; }
+        for (int c = kj.nodes[vulns].first; c >= 0; c = kj.nodes[c].next) {
             const char *id = jstr(&kj, jfind(&kj, c, "cveID"));
-            if (id) snprintf(filter[nfilter++], 64, "%s", id);
+            if (id && strlen(id) < 64) snprintf(filter[nfilter++], 64, "%s", id);
         }
     }
-    jfree(&kj);
+    cra_json_free(&kj);
     if (nfilter == 0) { free(filter); return 0; }
     if (db_load(vuln_path, &text, &db) != 0) { free(filter); return -1; }
     eval_db(&db, names, versions, purls, has_version, ncomp, vex, nvex,

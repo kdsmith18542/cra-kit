@@ -3,11 +3,10 @@
 /*
  * compile_commands.json + build.log ingest.
  *
- * The ccdb parser is a bounded scanner, not a general JSON library:
- * it walks string tokens and, per top-level object, captures the
- * "file", "directory", "output" and "command"/"arguments" values it
- * needs. Structure is validated enough to fail closed on truncation
- * (unbalanced braces / unterminated strings are errors).
+ * compile_commands.json is read with the shared strict JSON parser
+ * (json.h): each entry's "file", "directory", "output", "command" and
+ * "arguments" values are taken as written; malformed JSON, a non-string
+ * field or an over-long path fails closed.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +14,7 @@
 #include <ctype.h>
 #include <sys/stat.h>
 #include "ingest.h"
+#include "json.h"
 
 #define INGEST_CAP (64u * 1024u * 1024u)
 
@@ -37,57 +37,8 @@ static char *read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
-/* Parse a JSON string starting at *pp (pointing at '"'). Writes the
- * unescaped value into out. Returns 0 and advances *pp past the
- * closing quote, or -1 on malformed/over-long string. */
-static int json_string(const char **pp, char *out, size_t out_sz) {
-    const char *p = *pp;
-    if (*p != '"') return -1;
-    p++;
-    size_t w = 0;
-    while (*p && *p != '"') {
-        char c = *p++;
-        if (c == '\\') {
-            char e = *p++;
-            switch (e) {
-                case '"': c = '"'; break;
-                case '\\': c = '\\'; break;
-                case '/': c = '/'; break;
-                case 'b': c = '\b'; break;
-                case 'f': c = '\f'; break;
-                case 'n': c = '\n'; break;
-                case 'r': c = '\r'; break;
-                case 't': c = '\t'; break;
-                case 'u': {
-                    /* Only ASCII \u00XX is materialized; other code
-                     * points become '?' rather than guessing UTF-8
-                     * for paths (fail-visible, not fail-silent). */
-                    unsigned v = 0;
-                    for (int i = 0; i < 4; i++) {
-                        char h = *p++;
-                        v <<= 4;
-                        if (h >= '0' && h <= '9') v |= (unsigned)(h - '0');
-                        else if (h >= 'a' && h <= 'f') v |= (unsigned)(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') v |= (unsigned)(h - 'A' + 10);
-                        else return -1;
-                    }
-                    c = (v < 0x80) ? (char)v : '?';
-                    break;
-                }
-                default: return -1;
-            }
-        }
-        if (w + 1 >= out_sz) return -1;
-        out[w++] = c;
-    }
-    if (*p != '"') return -1;
-    out[w] = '\0';
-    *pp = p + 1;
-    return 0;
-}
-
-static void skip_ws(const char **pp) {
-    while (**pp == ' ' || **pp == '\t' || **pp == '\n' || **pp == '\r') (*pp)++;
+static int is_object_name(const char *s) {
+    return strstr(s, ".o") || strstr(s, ".obj");
 }
 
 /* Extract "-o <object>" (or "-o<object>") from a command string. */
@@ -109,10 +60,34 @@ static void object_from_command(const char *cmd, char *out, size_t out_sz) {
             w++;
         }
         out[w] = '\0';
-        if (strstr(out, ".o") || strstr(out, ".obj")) return;
+        if (is_object_name(out)) return;
         out[0] = '\0';
         p += 2;
     }
+}
+
+/* Extract the object from an "arguments" array: "-o", "<object>" or
+ * "-o<object>". Returns -1 on a non-string or over-long element. */
+static int object_from_arguments(const cra_json_t *d, int args, char *out, size_t out_sz) {
+    out[0] = '\0';
+    for (int a = cra_json_first(d, args); a >= 0; a = cra_json_next(d, a)) {
+        const char *v = cra_json_str(d, a), *obj = NULL;
+        if (!v) return -1;
+        if (strcmp(v, "-o") == 0) {
+            int n = cra_json_next(d, a);
+            obj = n >= 0 ? cra_json_str(d, n) : NULL;
+            if (!obj) return -1;
+            a = n;
+        } else if (strncmp(v, "-o", 2) == 0) {
+            obj = v + 2;
+        }
+        if (obj && is_object_name(obj)) {
+            if (strlen(obj) >= out_sz) return -1;
+            snprintf(out, out_sz, "%s", obj);
+            return 0;
+        }
+    }
+    return 0;
 }
 
 int ingest_ccdb(const char *ccdb_path, cra_graph_t *g, int prune_unlinked,
@@ -122,86 +97,32 @@ int ingest_ccdb(const char *ccdb_path, cra_graph_t *g, int prune_unlinked,
     char *buf = read_file(ccdb_path, &len);
     if (!buf) return -1;
 
-    const char *p = buf;
-    skip_ws(&p);
-    if (*p != '[') { free(buf); return -1; }
-    p++;
+    cra_json_t d;
+    if (cra_json_parse(&d, buf, len, 0) != 0 || cra_json_type(&d, d.root) != CRA_JARR) {
+        if (d.nodes) cra_json_free(&d);
+        free(buf);
+        return -1;
+    }
 
     size_t entries = 0;
     int rc = 0;
-    for (;;) {
-        skip_ws(&p);
-        if (*p == ']') { p++; break; }
-        if (*p == ',') { p++; continue; }
-        if (*p != '{') { rc = -1; break; }
-        p++;
+    for (int e = cra_json_first(&d, d.root); e >= 0; e = cra_json_next(&d, e)) {
         char file[CRA_PATH_MAX] = "", directory[CRA_PATH_MAX] = "";
-        char output[CRA_PATH_MAX] = "", command[4096] = "";
-        int closed = 0;
-        while (*p) {
-            skip_ws(&p);
-            if (*p == '}') { p++; closed = 1; break; }
-            if (*p == ',') { p++; continue; }
-            if (*p != '"') { rc = -1; break; }
-            char key[64];
-            if (json_string(&p, key, sizeof(key)) != 0) { rc = -1; break; }
-            skip_ws(&p);
-            if (*p != ':') { rc = -1; break; }
-            p++;
-            skip_ws(&p);
-            if (*p == '"') {
-                /* Capture values we care about; skip others (bounded). */
-                char *dst = NULL;
-                size_t dst_sz = 0;
-                if (strcmp(key, "file") == 0) { dst = file; dst_sz = sizeof(file); }
-                else if (strcmp(key, "directory") == 0) { dst = directory; dst_sz = sizeof(directory); }
-                else if (strcmp(key, "output") == 0) { dst = output; dst_sz = sizeof(output); }
-                else if (strcmp(key, "command") == 0) { dst = command; dst_sz = sizeof(command); }
-                if (dst) {
-                    if (json_string(&p, dst, dst_sz) != 0) { rc = -1; break; }
-                } else {
-                    char scratch[1024];
-                    /* Long unknown strings: scan without storing. */
-                    const char *save = p;
-                    if (json_string(&p, scratch, sizeof(scratch)) != 0) {
-                        /* retry with a manual skip for very long values */
-                        p = save + 1;
-                        int ok = 0;
-                        while (*p) {
-                            if (*p == '\\') { p += 2; continue; }
-                            if (*p == '"') { p++; ok = 1; break; }
-                            p++;
-                        }
-                        if (!ok) { rc = -1; break; }
-                    }
-                }
-            } else if (*p == '[') {
-                /* "arguments": [...] — collect into command buffer. */
-                p++;
-                size_t used = strlen(command);
-                while (*p) {
-                    skip_ws(&p);
-                    if (*p == ']') { p++; break; }
-                    if (*p == ',') { p++; continue; }
-                    if (*p != '"') { rc = -1; break; }
-                    char arg[1024];
-                    if (json_string(&p, arg, sizeof(arg)) != 0) { rc = -1; break; }
-                    size_t alen = strlen(arg);
-                    if (used + alen + 2 < sizeof(command)) {
-                        if (used) command[used++] = ' ';
-                        memcpy(command + used, arg, alen);
-                        used += alen;
-                        command[used] = '\0';
-                    }
-                }
-                if (rc) break;
-            } else {
-                /* number/bool/null: skip token */
-                while (*p && *p != ',' && *p != '}') p++;
-            }
+        char output[CRA_PATH_MAX] = "", argobj[CRA_PATH_MAX] = "";
+        const char *command = "";
+        int cmd = cra_json_get(&d, e, "command");
+        int args = cra_json_get(&d, e, "arguments");
+        if (cra_json_type(&d, e) != CRA_JOBJ ||
+            cra_json_copy(&d, e, "file", file, sizeof file) < 0 ||
+            cra_json_copy(&d, e, "directory", directory, sizeof directory) < 0 ||
+            cra_json_copy(&d, e, "output", output, sizeof output) < 0 ||
+            (cmd >= 0 && !cra_json_str(&d, cmd)) ||
+            (args >= 0 && (cra_json_type(&d, args) != CRA_JARR ||
+                           object_from_arguments(&d, args, argobj, sizeof argobj) != 0))) {
+            rc = -1;
+            break;
         }
-        if (rc) break;
-        if (!closed) { rc = -1; break; }
+        if (cmd >= 0) command = cra_json_str(&d, cmd);
         if (!file[0]) continue; /* entry without file: nothing to add */
 
         /* Resolve source path against directory for identity checks;
@@ -219,6 +140,7 @@ int ingest_ccdb(const char *ccdb_path, cra_graph_t *g, int prune_unlinked,
 
         char object[CRA_PATH_MAX];
         if (output[0]) snprintf(object, sizeof(object), "%s", output);
+        else if (argobj[0]) snprintf(object, sizeof(object), "%s", argobj);
         else object_from_command(command, object, sizeof(object));
 
         if (graph_add_ccdb_entry(g, source, object, prune_unlinked) != 0) {
@@ -227,6 +149,7 @@ int ingest_ccdb(const char *ccdb_path, cra_graph_t *g, int prune_unlinked,
         }
         entries++;
     }
+    cra_json_free(&d);
     free(buf);
     if (rc != 0) return -1;
     if (out_entries) *out_entries = entries;

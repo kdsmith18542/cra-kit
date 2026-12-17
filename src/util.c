@@ -6,6 +6,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include "util.h"
+#include "json.h"
 
 char *cra_read_file(const char *path, size_t cap, size_t *out_len) {
     struct stat st;
@@ -56,36 +57,23 @@ void cra_json_escape(FILE *f, const char *s) {
         }
     }
 }
+/* Top-level string member "key" of the JSON object in json, parsed
+ * strictly (see json.h). Returns 1 on success, 0 if the document is
+ * invalid, the member is missing or not a string, or it would not fit. */
 int cra_json_get_string(const char *json, const char *key, char *out, size_t outsz) {
-    char pat[128];
-    if (snprintf(pat, sizeof(pat), "\"%s\"", key) >= (int)sizeof(pat)) return 0;
-    const char *p = strstr(json, pat);
-    if (!p) return 0;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != ':') return 0;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != '"') return 0;
-    p++;
-    size_t n = 0;
-    while (*p && *p != '"') {
-        char c = *p;
-        if (c == '\\' && p[1]) {
-            p++;
-            switch (*p) {
-            case 'n': c = '\n'; break;
-            case 't': c = '\t'; break;
-            case 'r': c = '\r'; break;
-            default: c = *p; break;
-            }
-        }
-        if (n + 1 < outsz) out[n++] = c;
-        p++;
+    cra_json_t d;
+    const char *v;
+    int m, ok = 0;
+    if (!json || !out || outsz == 0) return 0;
+    if (cra_json_parse(&d, json, strlen(json), 0) != 0) return 0;
+    m = cra_json_get(&d, d.root, key);
+    v = cra_json_str(&d, m);
+    if (v && d.nodes[m].slen < outsz) {
+        memcpy(out, v, d.nodes[m].slen + 1);
+        ok = 1;
     }
-    if (*p != '"') return 0;
-    out[n] = '\0';
-    return 1;
+    cra_json_free(&d);
+    return ok;
 }
 void cra_today(char out[11]) {
     time_t t;

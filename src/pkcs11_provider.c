@@ -11,6 +11,7 @@
 #include "pkcs11.h"
 #include "pkcs11_provider.h"
 #include "util.h"
+#include "mldsa.h"
 
 #define P11_MAX_OBJECT_BYTES (256u * 1024u)
 #define P11_MAX_LABEL 255u
@@ -535,6 +536,26 @@ static int p11_destroy_class(p11_t *c, CK_OBJECT_CLASS cls,
     return -1;
 }
 
+static int p11_check_key_type(p11_t *c, CK_OBJECT_HANDLE obj,
+                              CK_KEY_TYPE want, const char *path,
+                              const char *what) {
+    unsigned char buf[sizeof(CK_KEY_TYPE)];
+    size_t len = 0;
+    CK_KEY_TYPE kt;
+    if (p11_get_attr(c, obj, CKA_KEY_TYPE, buf, sizeof buf, &len) != 0)
+        return -1;
+    if (len != sizeof kt) {
+        p11_msg("unexpected CKA_KEY_TYPE size for %s", path);
+        return -1;
+    }
+    memcpy(&kt, buf, sizeof kt);
+    if (kt != want) {
+        p11_msg("%s is not %s token key", path, what);
+        return -1;
+    }
+    return 0;
+}
+
 static int parse_ed_point(const unsigned char *buf, size_t len,
                           uint8_t pk[32]) {
     if (len == 34 && buf[0] == 0x04 && buf[1] == 0x20) {
@@ -585,6 +606,8 @@ int cra_pkcs11_key_public(const char *path, uint8_t pk[32]) {
         p11_msg("public key object not found: %s", path);
         rc = -1;
     }
+    if (rc == 0)
+        rc = p11_check_key_type(&c, pub, CKK_EC_EDWARDS, path, "an Ed25519");
     if (rc == 0) rc = p11_key_public_handle(&c, pub, pk);
     p11_close(&c);
     return rc;
@@ -660,6 +683,8 @@ int cra_pkcs11_key_sign(const char *path, const uint8_t *msg, size_t len,
         p11_msg("private key object not found: %s", path);
         rc = -1;
     }
+    if (rc == 0)
+        rc = p11_check_key_type(&c, priv, CKK_EC_EDWARDS, path, "an Ed25519");
     if (rc != 0) goto out;
     CK_EDDSA_PARAMS params;
     memset(&params, 0, sizeof params);
@@ -694,6 +719,168 @@ int cra_pkcs11_key_sign(const char *path, const uint8_t *msg, size_t len,
     memcpy(sig, out, 64);
     rc = 0;
 out:
+    p11_close(&c);
+    return rc;
+}
+
+/* ---- token-resident ML-DSA-65 key objects (pkcs11key:LABEL) ---- */
+
+static int p11_mldsa_public_handle(p11_t *c, CK_OBJECT_HANDLE pub,
+                                   const char *path, uint8_t *pk) {
+    unsigned char buf[CRA_MLDSA_PK_BYTES + 64];
+    size_t len = 0;
+    CK_ML_DSA_PARAMETER_SET_TYPE ps;
+    if (p11_check_key_type(c, pub, CKK_ML_DSA, path, "an ML-DSA") != 0)
+        return -1;
+    if (p11_get_attr(c, pub, CKA_PARAMETER_SET, buf, sizeof buf, &len) != 0)
+        return -1;
+    if (len != sizeof ps) {
+        p11_msg("unexpected CKA_PARAMETER_SET size for %s", path);
+        return -1;
+    }
+    memcpy(&ps, buf, sizeof ps);
+    if (ps != CKP_ML_DSA_65) {
+        p11_msg("%s is not an ML-DSA-65 key (parameter set %lu)", path,
+                (unsigned long)ps);
+        return -1;
+    }
+    if (p11_get_attr(c, pub, CKA_VALUE, buf, sizeof buf, &len) != 0)
+        return -1;
+    if (len != CRA_MLDSA_PK_BYTES) {
+        p11_msg("unexpected ML-DSA-65 public key length %zu from token", len);
+        return -1;
+    }
+    memcpy(pk, buf, CRA_MLDSA_PK_BYTES);
+    return 0;
+}
+
+int cra_pkcs11_mldsa_public(const char *path, uint8_t *pk) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE pub = 0;
+    int found = 0, rc;
+    if (!pk) return -1;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    rc = p11_find_class(&c, CKO_PUBLIC_KEY, label, label_len, &pub, &found);
+    if (rc == 0 && !found) {
+        p11_msg("public key object not found: %s", path);
+        rc = -1;
+    }
+    if (rc == 0) rc = p11_mldsa_public_handle(&c, pub, path, pk);
+    p11_close(&c);
+    return rc;
+}
+
+int cra_pkcs11_mldsa_generate(const char *path, uint8_t *pk) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE pub = 0, priv = 0;
+    CK_RV rv;
+    int rc = -1;
+
+    if (!pk) return -1;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    if (p11_destroy_class(&c, CKO_PRIVATE_KEY, label, label_len) != 0)
+        goto out;
+    if (p11_destroy_class(&c, CKO_PUBLIC_KEY, label, label_len) != 0)
+        goto out;
+
+    CK_MECHANISM mech;
+    mech.mechanism = CKM_ML_DSA_KEY_PAIR_GEN;
+    mech.pParameter = NULL;
+    mech.ulParameterLen = 0;
+    CK_BBOOL t = CK_TRUE, fa = CK_FALSE, tr = CK_TRUE;
+    CK_ML_DSA_PARAMETER_SET_TYPE ps = CKP_ML_DSA_65;
+    CK_ATTRIBUTE pubt[5];
+    pubt[0].type = CKA_TOKEN; pubt[0].pValue = &t; pubt[0].ulValueLen = sizeof(t);
+    pubt[1].type = CKA_PRIVATE; pubt[1].pValue = &fa; pubt[1].ulValueLen = sizeof(fa);
+    pubt[2].type = CKA_VERIFY; pubt[2].pValue = &tr; pubt[2].ulValueLen = sizeof(tr);
+    pubt[3].type = CKA_LABEL; pubt[3].pValue = (void *)label; pubt[3].ulValueLen = (CK_ULONG)label_len;
+    pubt[4].type = CKA_PARAMETER_SET; pubt[4].pValue = &ps; pubt[4].ulValueLen = sizeof(ps);
+    CK_ATTRIBUTE privt[6];
+    privt[0].type = CKA_TOKEN; privt[0].pValue = &t; privt[0].ulValueLen = sizeof(t);
+    privt[1].type = CKA_PRIVATE; privt[1].pValue = &t; privt[1].ulValueLen = sizeof(t);
+    privt[2].type = CKA_SIGN; privt[2].pValue = &tr; privt[2].ulValueLen = sizeof(tr);
+    privt[3].type = CKA_SENSITIVE; privt[3].pValue = &t; privt[3].ulValueLen = sizeof(t);
+    privt[4].type = CKA_EXTRACTABLE; privt[4].pValue = &fa; privt[4].ulValueLen = sizeof(fa);
+    privt[5].type = CKA_LABEL; privt[5].pValue = (void *)label; privt[5].ulValueLen = (CK_ULONG)label_len;
+    rv = c.f->C_GenerateKeyPair(c.session, &mech, pubt, 5, privt, 6,
+                                &pub, &priv);
+    if (rv != CKR_OK) {
+        p11_rv_fail("C_GenerateKeyPair(CKM_ML_DSA_KEY_PAIR_GEN)", rv);
+        goto out;
+    }
+    if (p11_mldsa_public_handle(&c, pub, path, pk) != 0) {
+        (void)c.f->C_DestroyObject(c.session, priv);
+        (void)c.f->C_DestroyObject(c.session, pub);
+        goto out;
+    }
+    rc = 0;
+out:
+    p11_close(&c);
+    return rc;
+}
+
+int cra_pkcs11_mldsa_sign(const char *path, const uint8_t *msg, size_t len,
+                          uint8_t *sig) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE priv = 0;
+    int found = 0, rc = -1;
+    CK_RV rv;
+    static const uint8_t empty = 0;
+    unsigned char *out = NULL;
+
+    if (!sig || (len && !msg)) return -1;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    rc = p11_find_class(&c, CKO_PRIVATE_KEY, label, label_len, &priv, &found);
+    if (rc == 0 && !found) {
+        p11_msg("private key object not found: %s", path);
+        rc = -1;
+    }
+    if (rc == 0)
+        rc = p11_check_key_type(&c, priv, CKK_ML_DSA, path, "an ML-DSA");
+    if (rc != 0) goto out;
+    rc = -1;
+    /* No parameter: pure ML-DSA with an empty context string and hedged
+     * signing, which is what cra-kit's own ML-DSA-65 signer produces. */
+    CK_MECHANISM mech;
+    mech.mechanism = CKM_ML_DSA;
+    mech.pParameter = NULL;
+    mech.ulParameterLen = 0;
+    rv = c.f->C_SignInit(c.session, &mech, priv);
+    if (rv != CKR_OK) {
+        p11_rv_fail("C_SignInit(CKM_ML_DSA)", rv);
+        goto out;
+    }
+    size_t cap = CRA_MLDSA_SIG_BYTES + 64;
+    out = malloc(cap);
+    if (!out) {
+        p11_msg("out of memory");
+        goto out;
+    }
+    CK_ULONG outlen = (CK_ULONG)cap;
+    rv = c.f->C_Sign(c.session, (CK_BYTE_PTR)(msg ? msg : &empty),
+                     (CK_ULONG)len, out, &outlen);
+    if (rv != CKR_OK) {
+        p11_rv_fail("C_Sign(CKM_ML_DSA)", rv);
+        goto out;
+    }
+    if (outlen != CRA_MLDSA_SIG_BYTES) {
+        p11_msg("unexpected ML-DSA-65 signature length %lu from token",
+                (unsigned long)outlen);
+        goto out;
+    }
+    memcpy(sig, out, CRA_MLDSA_SIG_BYTES);
+    rc = 0;
+out:
+    free(out);
     p11_close(&c);
     return rc;
 }

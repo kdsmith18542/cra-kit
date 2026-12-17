@@ -51,6 +51,9 @@ int cra_mldsa_save_public(const char *path, const uint8_t pk[CRA_MLDSA_PK_BYTES]
 int cra_mldsa_load_private(const char *path, uint8_t sk[CRA_MLDSA_SK_BYTES],
                            uint8_t pk[CRA_MLDSA_PK_BYTES]);
 int cra_mldsa_load_public(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]);
+/* Generate a non-extractable ML-DSA-65 key pair inside a PKCS#11 token
+ * ("pkcs11key:LABEL", PKCS#11 3.2 CKM_ML_DSA_KEY_PAIR_GEN). 0 ok, -1 error. */
+int cra_mldsa_generate_pkcs11(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]);
 
 /* Stateful hash-based key files (HSS/LMS and XMSS), CRA-KIT PEM labels
  * wrapping raw key blobs. Private saves are 0600, public 0644; the

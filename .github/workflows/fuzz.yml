@@ -34,6 +34,7 @@ jobs:
           /tmp/oss-fuzz-out/fuzz_map -max_total_time=2 -timeout=5 tests/corpus/map
           /tmp/oss-fuzz-out/fuzz_vuln -max_total_time=2 -timeout=5 tests/corpus/vuln
           /tmp/oss-fuzz-out/fuzz_sig -max_total_time=2 -timeout=5 tests/corpus/sig
+          /tmp/oss-fuzz-out/fuzz_json -max_total_time=2 -timeout=5 tests/corpus/json
       - name: fuzz map parser (60s)
         run: |
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
@@ -42,14 +43,19 @@ jobs:
       - name: fuzz vuln matcher (60s)
         run: |
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
-            -Isrc tests/fuzz_vuln.c src/vuln.c src/util.c -o /tmp/fuzz_vuln
+            -Isrc tests/fuzz_vuln.c src/vuln.c src/util.c src/json.c -o /tmp/fuzz_vuln
           /tmp/fuzz_vuln -max_total_time=60 -timeout=5 tests/corpus/vuln
+      - name: fuzz JSON parser (60s)
+        run: |
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -Isrc tests/fuzz_json.c src/json.c -o /tmp/fuzz_json
+          /tmp/fuzz_json -max_total_time=60 -timeout=5 tests/corpus/json
       - name: fuzz signature parsing (60s)
         run: |
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
             -Isrc -Ivendor/monocypher -Ivendor/pqclean/ml-dsa-65 -Ivendor/pqclean/common \
             -Ivendor/hash-sigs -Ivendor/xmss -Ivendor/pkcs11 \
-            tests/fuzz_sig.c src/keys.c src/ed25519.c src/mldsa.c src/stateful.c src/pkcs11_provider.c src/crypto.c src/util.c \
+            tests/fuzz_sig.c src/keys.c src/ed25519.c src/mldsa.c src/stateful.c src/pkcs11_provider.c src/crypto.c src/util.c src/json.c \
             vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c \
             vendor/pqclean/ml-dsa-65/ntt.c vendor/pqclean/ml-dsa-65/packing.c \
             vendor/pqclean/ml-dsa-65/poly.c vendor/pqclean/ml-dsa-65/polyvec.c \

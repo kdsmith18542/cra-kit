@@ -137,10 +137,18 @@ int cmd_keygen(int argc, char **argv) {
         encrypted = 1;
     }
 
-    if ((pq_out && (is_p11key(pq_out) || is_p11key(pq_pub))) ||
-        (lms_out && (is_p11key(lms_out) || is_p11key(lms_pub))) ||
+    if ((lms_out && (is_p11key(lms_out) || is_p11key(lms_pub))) ||
         (xmss_out && (is_p11key(xmss_out) || is_p11key(xmss_pub)))) {
-        fprintf(stderr, "keygen: pkcs11key: paths are supported for Ed25519 keys only\n");
+        fprintf(stderr, "keygen: pkcs11key: paths are supported for Ed25519 and "
+                        "ML-DSA-65 keys only\n");
+        return CRA_EXIT_USAGE;
+    }
+    if (do_ed && pq_out && is_p11key(out) && strcmp(out, pq_out) == 0) {
+        fprintf(stderr, "keygen: --out and --pq-out must name different token keys\n");
+        return CRA_EXIT_USAGE;
+    }
+    if (pq_out && is_p11key(pq_pub)) {
+        fprintf(stderr, "keygen: --pq-pub cannot be a pkcs11key: token key path\n");
         return CRA_EXIT_USAGE;
     }
     uint8_t seed[32], pk[32], sk[64];
@@ -205,7 +213,32 @@ int cmd_keygen(int argc, char **argv) {
         }
     }
 
-    if (pq_out) {
+    if (pq_out && is_p11key(pq_out)) {
+        uint8_t pqpk[CRA_MLDSA_PK_BYTES];
+        char pqkid[17];
+        if (encrypted) {
+            fprintf(stderr, "keygen: --passphrase-file is not applicable to "
+                            "pkcs11key: token key objects\n");
+            goto fail;
+        }
+        if (cra_mldsa_generate_pkcs11(pq_out, pqpk) != 0) {
+            fprintf(stderr, "keygen: cannot generate PKCS#11 ML-DSA-65 key %s\n",
+                    pq_out);
+            goto fail;
+        }
+        if (cra_mldsa_save_public(pq_pub, pqpk) != 0) {
+            fprintf(stderr, "keygen: cannot write ML-DSA-65 public key %s\n", pq_pub);
+            goto fail;
+        }
+        cra_keyid_bytes(pqpk, CRA_MLDSA_PK_BYTES, pqkid);
+        printf("keygen: wrote ML-DSA-65 private key %s (PKCS#11 token key object, "
+               "non-extractable)\n", pq_out);
+        if (is_p11(pq_pub))
+            printf("keygen: wrote ML-DSA-65 public key %s (PKCS#11 token)\n", pq_pub);
+        else
+            printf("keygen: wrote ML-DSA-65 public key %s\n", pq_pub);
+        printf("keygen: pq keyid %s (SHA-256(pub)[0:8])\n", pqkid);
+    } else if (pq_out) {
         uint8_t pqsk[CRA_MLDSA_SK_BYTES], pqpk[CRA_MLDSA_PK_BYTES];
         char pqkid[17];
         if (cra_mldsa_keygen(pqpk, pqsk) != 0) {

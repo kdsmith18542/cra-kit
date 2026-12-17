@@ -20,6 +20,7 @@
 #include <ctype.h>
 #include "cra.h"
 #include "util.h"
+#include "json.h"
 
 #define VEX_CAP (16u * 1024u * 1024u)
 #define VEX_MAX 8192
@@ -77,17 +78,25 @@ static int vex_load(const char *store, vex_entry_t *entries, int *out_n,
         }
         vex_entry_t *e = &entries[*out_n];
         memset(e, 0, sizeof(*e));
-        if (!cra_json_get_string(line, "cve", e->cve, sizeof(e->cve)) ||
-            !cra_json_get_string(line, "verdict", e->verdict, sizeof(e->verdict)) ||
-            !cve_ok(e->cve) || !verdict_ok(e->verdict)) {
+        cra_json_t d;
+        int bad = cra_json_parse(&d, line, strlen(line), 4096) != 0 ||
+                  cra_json_type(&d, d.root) != CRA_JOBJ;
+        if (!bad) {
+            bad = cra_json_copy(&d, d.root, "cve", e->cve, sizeof(e->cve)) != 1 ||
+                  cra_json_copy(&d, d.root, "verdict", e->verdict, sizeof(e->verdict)) != 1 ||
+                  cra_json_copy(&d, d.root, "justification", e->justification,
+                                sizeof(e->justification)) < 0 ||
+                  cra_json_copy(&d, d.root, "product", e->product, sizeof(e->product)) < 0 ||
+                  cra_json_copy(&d, d.root, "component", e->component,
+                                sizeof(e->component)) < 0 ||
+                  cra_json_copy(&d, d.root, "date", e->date, sizeof(e->date)) < 0;
+            cra_json_free(&d);
+        }
+        if (bad || !cve_ok(e->cve) || !verdict_ok(e->verdict)) {
             fprintf(stderr, "vex: malformed store %s line %d — refusing to "
                             "drop entries silently\n", store, lineno);
             free(buf); return -1;
         }
-        cra_json_get_string(line, "justification", e->justification, sizeof(e->justification));
-        cra_json_get_string(line, "product", e->product, sizeof(e->product));
-        cra_json_get_string(line, "component", e->component, sizeof(e->component));
-        cra_json_get_string(line, "date", e->date, sizeof(e->date));
         if (!strcmp(e->verdict, "not_affected") &&
             (!e->justification[0] || !e->component[0])) {
             fprintf(stderr, "vex: store %s line %d: not_affected without "
@@ -135,6 +144,14 @@ static int vex_add(const char *store, int argc, char **argv) {
     if (!strcmp(verdict, "not_affected") && (!*just || !*component)) {
         fprintf(stderr, "vex add: not_affected requires --justification and "
                         "--component (evidence for authority, docs/03)\n");
+        return CRA_EXIT_USAGE;
+    }
+    if (strlen(cve) >= sizeof(((vex_entry_t *)0)->cve) ||
+        strlen(just) >= sizeof(((vex_entry_t *)0)->justification) ||
+        strlen(product) >= sizeof(((vex_entry_t *)0)->product) ||
+        strlen(component) >= sizeof(((vex_entry_t *)0)->component)) {
+        fprintf(stderr, "vex add: value too long (cve < 32, justification "
+                        "< 512, product and component < 256 bytes)\n");
         return CRA_EXIT_USAGE;
     }
     /* validate existing store before appending — never append to corruption */

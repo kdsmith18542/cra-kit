@@ -27,6 +27,7 @@
 #include "crypto.h"
 #include "ed25519.h"
 #include "util.h"
+#include "json.h"
 #include "monocypher.h"
 #include "pkcs11_provider.h"
 
@@ -143,6 +144,11 @@ int cra_key_path_exists(const char *path) {
 int cra_key_generate_pkcs11_ed25519(const char *path, uint8_t pk[32]) {
     if (!pk || !cra_pkcs11_is_key_path(path)) return -1;
     return cra_pkcs11_key_generate(path, pk);
+}
+
+int cra_mldsa_generate_pkcs11(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]) {
+    if (!pk || !cra_pkcs11_is_key_path(path)) return -1;
+    return cra_pkcs11_mldsa_generate(path, pk);
 }
 
 static int key_read_text(const char *path, size_t cap, char **out, size_t *len) {
@@ -490,6 +496,8 @@ int cra_mldsa_load_private(const char *path, uint8_t sk[CRA_MLDSA_SK_BYTES],
 int cra_mldsa_load_public(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]) {
     size_t len = 0;
     char *text = NULL;
+    if (cra_pkcs11_is_key_path(path))
+        return cra_pkcs11_mldsa_public(path, pk);
     if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     const char *body;
     size_t blen;
@@ -769,54 +777,71 @@ unsigned char *cra_dsse_pae(const char *payload_type, const unsigned char *paylo
     return buf;
 }
 
-static int json_raw_string(const char *text, const char *key,
-                           const char **start, size_t *len) {
-    char pat[64];
-    const char *p, *e;
-    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return -1;
-    p = strstr(text, pat);
-    if (!p) return -1;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != ':') return -1;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != '"') return -1;
-    p++;
-    e = strchr(p, '"');
-    if (!e) return -1;
-    *start = p;
-    *len = (size_t)(e - p);
+/* ---- DSSE envelope reading (strict JSON, see json.h) ---- */
+
+#define CRA_DSSE_MAX_SIGNATURES 256
+
+typedef struct {
+    cra_json_t d;
+    const char *ptype;    /* payloadType */
+    const char *payload;  /* base64 payload text */
+    size_t payload_len;
+    int sigs;             /* "signatures" array node */
+} dsse_env_t;
+
+/* Parses a DSSE envelope: an object with string payloadType (non-empty),
+ * string payload and a non-empty array of at most CRA_DSSE_MAX_SIGNATURES
+ * signature objects, each with a string "sig" and, when present, a string
+ * "alg" and "keyid". Anything else fails closed. */
+static int dsse_parse(const char *text, size_t len, dsse_env_t *e) {
+    int pt, pl, n = 0;
+    memset(e, 0, sizeof *e);
+    if (cra_json_parse(&e->d, text, len, 0) != 0) return -1;
+    if (cra_json_type(&e->d, e->d.root) != CRA_JOBJ) goto bad;
+    pt = cra_json_get(&e->d, e->d.root, "payloadType");
+    pl = cra_json_get(&e->d, e->d.root, "payload");
+    e->sigs = cra_json_get(&e->d, e->d.root, "signatures");
+    e->ptype = cra_json_str(&e->d, pt);
+    e->payload = cra_json_str(&e->d, pl);
+    if (!e->ptype || !e->ptype[0] || !e->payload ||
+        cra_json_type(&e->d, e->sigs) != CRA_JARR)
+        goto bad;
+    e->payload_len = e->d.nodes[pl].slen;
+    for (int sg = cra_json_first(&e->d, e->sigs); sg >= 0;
+         sg = cra_json_next(&e->d, sg)) {
+        int alg = cra_json_get(&e->d, sg, "alg");
+        int kid = cra_json_get(&e->d, sg, "keyid");
+        if (cra_json_type(&e->d, sg) != CRA_JOBJ ||
+            !cra_json_str(&e->d, cra_json_get(&e->d, sg, "sig")) ||
+            (alg >= 0 && !cra_json_str(&e->d, alg)) ||
+            (kid >= 0 && !cra_json_str(&e->d, kid)) ||
+            ++n > CRA_DSSE_MAX_SIGNATURES)
+            goto bad;
+    }
+    if (n == 0) goto bad;
+    return 0;
+bad:
+    cra_json_free(&e->d);
+    return -1;
+}
+
+/* Signature algorithm of a DSSE signature object: 1 ed25519 (also when
+ * "alg" is absent), 2 ml-dsa-65, 3 hss-lms, 4 xmss, 0 unknown. */
+static int dsse_sig_alg(const dsse_env_t *e, int sg) {
+    const char *alg = cra_json_str(&e->d, cra_json_get(&e->d, sg, "alg"));
+    if (!alg || strcmp(alg, "ed25519") == 0) return 1;
+    if (strcmp(alg, "ml-dsa-65") == 0) return 2;
+    if (strcmp(alg, "hss-lms") == 0) return 3;
+    if (strcmp(alg, "xmss") == 0) return 4;
     return 0;
 }
 
-static int json_raw_string_between(const char *start, const char *end, const char *key,
-                                   const char **val, size_t *vlen) {
-    char pat[64];
-    const char *p = start;
-    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return -1;
-    while (p < end) {
-        const char *f = strstr(p, pat);
-        const char *q;
-        if (!f || f >= end) return -1;
-        q = f + strlen(pat);
-        if (q >= end) return -1;
-        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-        if (q < end && *q == ':') {
-            q++;
-            while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-            if (q < end && *q == '"') {
-                const char *v = ++q;
-                while (q < end && *q != '"') q++;
-                if (q >= end) return -1;
-                *val = v;
-                *vlen = (size_t)(q - v);
-                return 0;
-            }
-        }
-        p = f + strlen(pat);
-    }
-    return -1;
+static int dsse_sig_b64(const dsse_env_t *e, int sg, const char **s64, size_t *len) {
+    int n = cra_json_get(&e->d, sg, "sig");
+    *s64 = cra_json_str(&e->d, n);
+    if (!*s64) return -1;
+    *len = e->d.nodes[n].slen;
+    return 0;
 }
 
 typedef struct {
@@ -915,39 +940,36 @@ int cra_dsse_write_external(const char *path, const char *payload_type,
     return dsse_write_entries(path, payload_type, payload, payload_len, &e, 1);
 }
 
-/* Ed25519-only DSSE verification (used for signed revocation lists). */
-static int verify_dsse(const char *text, const uint8_t pk[32],
+/* Ed25519-only DSSE verification (used for signed revocation lists):
+ * the envelope payload must equal data and some ed25519 signature must
+ * verify under pk. */
+static int verify_dsse(const dsse_env_t *e, const uint8_t pk[32],
                        const unsigned char *data, size_t len) {
-    char ptype[160] = "";
-    const char *p64 = NULL;
-    size_t p64len = 0, dec_cap, pae_len = 0;
+    size_t dec_cap, pae_len = 0;
     unsigned char *dec, *pae;
     int dn, rc = -1;
 
-    if (!cra_json_get_string(text, "payloadType", ptype, sizeof ptype) || !ptype[0])
-        return -1;
-    if (json_raw_string(text, "payload", &p64, &p64len) != 0) return -1;
-    dec_cap = (p64len / 4 + 1) * 3;
+    dec_cap = (e->payload_len / 4 + 1) * 3;
     dec = malloc(dec_cap ? dec_cap : 1);
     if (!dec) return -1;
-    dn = cra_b64_decode(p64, p64len, dec, dec_cap);
+    dn = cra_b64_decode(e->payload, e->payload_len, dec, dec_cap);
     if (dn >= 0 && (size_t)dn == len && (len == 0 || memcmp(dec, data, len) == 0)) {
-        pae = cra_dsse_pae(ptype, data, len, &pae_len);
+        pae = cra_dsse_pae(e->ptype, data, len, &pae_len);
         if (pae) {
-            const char *cursor = text;
-            for (;;) {
-                const char *s64 = NULL;
-                size_t s64len = 0;
+            for (int sg = cra_json_first(&e->d, e->sigs); sg >= 0;
+                 sg = cra_json_next(&e->d, sg)) {
+                const char *s64;
+                size_t s64len;
                 unsigned char sig[96];
                 int sn;
-                if (json_raw_string(cursor, "sig", &s64, &s64len) != 0) break;
+                if (dsse_sig_alg(e, sg) != 1 ||
+                    dsse_sig_b64(e, sg, &s64, &s64len) != 0 || s64len > 128)
+                    continue;
                 sn = cra_b64_decode(s64, s64len, sig, sizeof sig);
                 if (sn == 64 && cra_ed25519_verify(pae, pae_len, pk, sig) == 0) {
                     rc = 0;
                     break;
                 }
-                cursor = s64 + s64len;
-                if (!*cursor) break;
             }
             crypto_wipe(pae, pae_len);
             free(pae);
@@ -1284,34 +1306,6 @@ static int revlist_add(revlist_t *rl, const char *id, size_t len) {
     return 0;
 }
 
-/* Reads a non-negative integer member "key" from a JSON object. */
-static int json_get_uint(const char *json, const char *key, long *out) {
-    char pat[64];
-    const char *p;
-    long v = 0;
-    int digits = 0;
-    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return -1;
-    p = strstr(json, pat);
-    if (!p || strstr(p + 1, pat)) return -1; /* missing or duplicated */
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p != ':') return -1;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    while (*p >= '0' && *p <= '9') {
-        if (v > (LONG_MAX - 9) / 10) return -1;
-        v = v * 10 + (*p - '0');
-        p++;
-        digits++;
-    }
-    if (!digits) return -1;
-    if (*p != ',' && *p != '}' && *p != ' ' && *p != '\t' &&
-        *p != '\n' && *p != '\r')
-        return -1;
-    *out = v;
-    return 0;
-}
-
 static int valid_ymd(const char *s) {
     if (strlen(s) != 10 || s[4] != '-' || s[7] != '-') return 0;
     for (int i = 0; i < 10; i++) {
@@ -1332,15 +1326,15 @@ static int valid_ymd(const char *s) {
  * rejected so an old list cannot be replayed indefinitely.
  * Returns 0 if absent or valid, -1 if present but invalid (fail closed). */
 static int revlist_load_signed(const char *dir, revlist_t *rl) {
-    char jp[1200], pkp[1200];
-    char ptype[160] = "", expires[32] = "", today[11];
+    char jp[1200], pkp[1200], today[11];
+    const char *expires;
     uint8_t revpk[32];
-    size_t len = 0;
-    char *env, *dec;
-    const char *p64 = NULL, *rp, *q;
-    size_t p64len = 0, cap;
+    size_t len = 0, cap;
+    char *env, *dec = NULL;
+    dsse_env_t e;
+    cra_json_t pd;
+    int pd_ok = 0, revoked, dn, ok = 0;
     long version = 0;
-    int dn, ok = 0;
 
     if (snprintf(jp, sizeof jp, "%s/revoked.json.dsse.json", dir) >= (int)sizeof jp)
         return -1;
@@ -1348,27 +1342,35 @@ static int revlist_load_signed(const char *dir, revlist_t *rl) {
     if (snprintf(pkp, sizeof pkp, "%s/revocation.pub.pem", dir) >= (int)sizeof pkp)
         return -1;
     if (cra_key_load_public(pkp, revpk) != 0) return -1;
-    env = cra_read_file(jp, 1024 * 1024, &len);
+    env = cra_read_file(jp, 16u * 1024u * 1024u, &len);
     if (!env) return -1;
-    if (!cra_json_get_string(env, "payloadType", ptype, sizeof ptype) ||
-        strcmp(ptype, CRA_REVOCATION_PAYLOAD_TYPE) != 0) {
-        fprintf(stderr, "revocation: %s must have payloadType %s\n", jp,
-                CRA_REVOCATION_PAYLOAD_TYPE);
+    if (dsse_parse(env, len, &e) != 0) {
+        fprintf(stderr, "revocation: %s is not a valid DSSE envelope\n", jp);
         free(env);
         return -1;
     }
-    if (json_raw_string(env, "payload", &p64, &p64len) != 0) { free(env); return -1; }
-    cap = (p64len / 4 + 1) * 3;
-    dec = malloc(cap + 1);
-    if (!dec) { free(env); return -1; }
-    dn = cra_b64_decode(p64, p64len, (unsigned char *)dec, cap);
-    if (dn < 0) { free(dec); free(env); return -1; }
-    dec[dn] = '\0';
-    if (memchr(dec, '\0', (size_t)dn) ||
-        verify_dsse(env, revpk, (const unsigned char *)dec, (size_t)dn) != 0) {
-        free(dec); free(env); return -1;
+    if (strcmp(e.ptype, CRA_REVOCATION_PAYLOAD_TYPE) != 0) {
+        fprintf(stderr, "revocation: %s must have payloadType %s\n", jp,
+                CRA_REVOCATION_PAYLOAD_TYPE);
+        goto done;
     }
-    if (json_get_uint(dec, "version", &version) != 0 || version < 1) {
+    cap = (e.payload_len / 4 + 1) * 3;
+    dec = malloc(cap + 1);
+    if (!dec) goto done;
+    dn = cra_b64_decode(e.payload, e.payload_len, (unsigned char *)dec, cap);
+    if (dn < 0) goto done;
+    dec[dn] = '\0';
+    if (verify_dsse(&e, revpk, (const unsigned char *)dec, (size_t)dn) != 0)
+        goto done;
+    if (cra_json_parse(&pd, dec, (size_t)dn, 0) != 0 ||
+        cra_json_type(&pd, pd.root) != CRA_JOBJ) {
+        if (pd.nodes) cra_json_free(&pd);
+        fprintf(stderr, "revocation: %s payload is not a JSON object\n", jp);
+        goto done;
+    }
+    pd_ok = 1;
+    if (cra_json_long(&pd, cra_json_get(&pd, pd.root, "version"), &version) != 0 ||
+        version < 1) {
         fprintf(stderr, "revocation: %s payload needs a positive integer "
                         "\"version\"\n", jp);
         goto done;
@@ -1379,8 +1381,8 @@ static int revlist_load_signed(const char *dir, revlist_t *rl) {
                 g_min_revocation_version);
         goto done;
     }
-    if (!cra_json_get_string(dec, "expires", expires, sizeof expires) ||
-        !valid_ymd(expires)) {
+    expires = cra_json_str(&pd, cra_json_get(&pd, pd.root, "expires"));
+    if (!expires || !valid_ymd(expires)) {
         fprintf(stderr, "revocation: %s payload needs \"expires\" as "
                         "YYYY-MM-DD\n", jp);
         goto done;
@@ -1391,29 +1393,24 @@ static int revlist_load_signed(const char *dir, revlist_t *rl) {
                         "list\n", jp, expires);
         goto done;
     }
-    rp = strstr(dec, "\"revoked\"");
-    if (rp && !strstr(rp + 1, "\"revoked\"")) {
-        q = strchr(rp, '[');
-        if (q) {
-            q++;
-            for (;;) {
-                while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' || *q == ',') q++;
-                if (*q == ']') { ok = 1; break; }
-                if (*q != '"') break;
-                q++;
-                const char *s = q;
-                while (*q && *q != '"') q++;
-                if (*q != '"') break;
-                if (revlist_add(rl, s, (size_t)(q - s)) != 0) {
-                    fprintf(stderr, "revocation: %s has an invalid keyid "
-                                    "entry or too many entries\n", jp);
-                    break;
-                }
-                q++;
-            }
+    revoked = cra_json_get(&pd, pd.root, "revoked");
+    if (cra_json_type(&pd, revoked) != CRA_JARR) {
+        fprintf(stderr, "revocation: %s payload needs a \"revoked\" array\n", jp);
+        goto done;
+    }
+    ok = 1;
+    for (int r = cra_json_first(&pd, revoked); r >= 0; r = cra_json_next(&pd, r)) {
+        const char *kid = cra_json_str(&pd, r);
+        if (!kid || revlist_add(rl, kid, pd.nodes[r].slen) != 0) {
+            fprintf(stderr, "revocation: %s has an invalid keyid "
+                            "entry or too many entries\n", jp);
+            ok = 0;
+            break;
         }
     }
 done:
+    if (pd_ok) cra_json_free(&pd);
+    cra_json_free(&e.d);
     free(dec);
     free(env);
     return ok ? 0 : -1;
@@ -1497,6 +1494,8 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
     char revdir[1024] = ".";
     int revdir_set = 0;
     revlist_t rl = {NULL, 0, 0};
+    dsse_env_t env;
+    int env_ok = 0;
     char *text = NULL;
     unsigned char *dec = NULL;
     unsigned char *pae = NULL;
@@ -1570,54 +1569,32 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
     while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r') t++;
 
     if (*t == '{') {
-        char ptype[160] = "";
-        const char *p64 = NULL;
-        size_t p64len = 0, dec_cap, pae_len = 0;
+        size_t dec_cap, pae_len = 0;
         int dn;
         char seen[64][65];
         int nseen = 0;
-        const char *cursor = t;
 
-        if (!cra_json_get_string(t, "payloadType", ptype, sizeof ptype) || !ptype[0])
-            goto cleanup;
-        if (json_raw_string(t, "payload", &p64, &p64len) != 0) goto cleanup;
-        if (p64len > 300u * 1024u * 1024u) goto cleanup;
-        dec_cap = (p64len / 4 + 1) * 3;
+        if (dsse_parse(text, textlen, &env) != 0) goto cleanup;
+        env_ok = 1;
+        dec_cap = (env.payload_len / 4 + 1) * 3;
         dec = malloc(dec_cap ? dec_cap : 1);
         if (!dec) goto cleanup;
-        dn = cra_b64_decode(p64, p64len, dec, dec_cap);
+        dn = cra_b64_decode(env.payload, env.payload_len, dec, dec_cap);
         if (dn < 0 || (size_t)dn != len ||
             (len && (!data || memcmp(dec, data, len) != 0)))
             goto cleanup;
-        pae = cra_dsse_pae(ptype, data, len, &pae_len);
+        pae = cra_dsse_pae(env.ptype, data, len, &pae_len);
         if (!pae) goto cleanup;
 
-        for (;;) {
-            const char *sigkey = strstr(cursor, "\"sig\"");
-            const char *entry_start, *entry_end;
-            const char *alg = NULL, *s64 = NULL;
-            size_t alen = 0, s64len = 0, bcap;
-            int algcode = 1, sn = -1, matched = 0, matched_alg = 0;
+        for (int sg = cra_json_first(&env.d, env.sigs); sg >= 0;
+             sg = cra_json_next(&env.d, sg)) {
+            const char *s64 = NULL;
+            size_t s64len = 0, bcap;
+            int algcode = dsse_sig_alg(&env, sg), sn = -1, matched = 0, matched_alg = 0;
             char signer[65] = "";
             unsigned char *sigbuf;
 
-            if (!sigkey) break;
-            entry_start = sigkey;
-            while (entry_start > cursor && entry_start[-1] != '{')
-                entry_start--;
-            if (entry_start > cursor) entry_start--;
-            entry_end = strchr(sigkey, '}');
-            if (!entry_end) entry_end = t + strlen(t);
-            if (json_raw_string_between(entry_start, entry_end, "alg",
-                                        &alg, &alen) == 0) {
-                if (alen == 7 && memcmp(alg, "ed25519", 7) == 0) algcode = 1;
-                else if (alen == 9 && memcmp(alg, "ml-dsa-65", 9) == 0) algcode = 2;
-                else if (alen == 7 && memcmp(alg, "hss-lms", 7) == 0) algcode = 3;
-                else if (alen == 4 && memcmp(alg, "xmss", 4) == 0) algcode = 4;
-                else algcode = 0;
-            }
-            if (json_raw_string(sigkey, "sig", &s64, &s64len) != 0) break;
-            cursor = s64 + s64len;
+            if (dsse_sig_b64(&env, sg, &s64, &s64len) != 0) continue;
             if (algcode == 0) continue;
             if (s64len > 300u * 1024u * 1024u) continue;
             bcap = (s64len / 4 + 2) * 3;
@@ -1725,6 +1702,7 @@ cleanup:
     if (valid_xmss_out) *valid_xmss_out = cnt_xmss;
     free(pae);
     free(dec);
+    if (env_ok) cra_json_free(&env.d);
     free(text);
     revlist_free(&rl);
     crypto_wipe(keys, sizeof keys);
@@ -1812,8 +1790,11 @@ int cra_sign_file_ext(const char *filepath, const char *payload_type,
         crypto_wipe(seed, sizeof seed);
         cra_keyid_hex(pks[i], edkids[i]);
     }
+    int pq_is_token = have_pq && cra_pkcs11_is_key_path(pqkeypath);
     if (ok && have_pq) {
-        if (cra_mldsa_load_private(pqkeypath, pqsk, pqpk) != 0) {
+        int prc = pq_is_token ? cra_pkcs11_mldsa_public(pqkeypath, pqpk)
+                              : cra_mldsa_load_private(pqkeypath, pqsk, pqpk);
+        if (prc != 0) {
             ok = 0;
         } else {
             pq_loaded = 1;
@@ -1830,7 +1811,20 @@ int cra_sign_file_ext(const char *filepath, const char *payload_type,
         }
     }
     if (ok && pq_loaded) {
-        if (cra_mldsa_sign(pae, pae_len, pqsk, pqsig) != 0) ok = 0;
+        if (pq_is_token) {
+            /* Check the token's signature against its public key before
+             * emitting it, so a token that signs with a different parameter
+             * set, context or key never produces an unverifiable envelope. */
+            if (cra_pkcs11_mldsa_sign(pqkeypath, pae, pae_len, pqsig) != 0 ||
+                cra_mldsa_verify(pqsig, CRA_MLDSA_SIG_BYTES, pae, pae_len,
+                                 pqpk) != 0) {
+                fprintf(stderr, "sign: ML-DSA-65 token signature from %s did "
+                                "not verify\n", pqkeypath);
+                ok = 0;
+            }
+        } else if (cra_mldsa_sign(pae, pae_len, pqsk, pqsig) != 0) {
+            ok = 0;
+        }
     }
     if (ok && have_lms) {
         if (sign_stateful_file(lmskeypath, SF_LMS, pae, pae_len,
