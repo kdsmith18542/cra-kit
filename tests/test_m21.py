@@ -197,4 +197,45 @@ with tempfile.TemporaryDirectory() as td:
          "--signature", "sbom.cdx.json.dsse.json",
          "--min-signatures", "3"], expect=0)
 
+    # ---- token-resident non-extractable Ed25519 keys (pkcs11key:LABEL) ----
+    r = run(["keygen", "--out", "pkcs11key:edtok", "--pub", "edtokpub.pem"], expect=0)
+    assert "token key object" in r.stdout and "non-extractable" in r.stdout, r.stdout
+    assert not (td / "pkcs11key:edtok").exists()
+    r = run(["keygen", "--out", "pkcs11key:edtok", "--pub", "edtokpub2.pem"], expect=2)
+    assert "refusing to overwrite" in r.stderr, r.stderr
+    run(["keygen", "--out", "pkcs11key:edtok", "--pub", "edtokpub.pem", "--force"], expect=0)
+    (td / "tok.txt").write_text("token-resident key test\n")
+    run(["sign", "tok.txt", "--key", "pkcs11key:edtok"], expect=0)
+    run(["verify", "tok.txt", "--pub", "edtokpub.pem"], expect=0)
+    run(["verify", "tok.txt", "--pub", "pkcs11key:edtok",
+         "--signature", "tok.txt.dsse.json"], expect=0)
+    # token key signs in sbom and check verifies against token public key
+    run(["sbom", "--map", arm, "--binary", BIN, "--key", "pkcs11key:edtok",
+         "--cdx", "sbom_tok.cdx.json"], expect=0)
+    r = run(["check", "--sbom", "sbom_tok.cdx.json", "--binary", BIN,
+             "--signature", "sbom_tok.cdx.json.dsse.json",
+             "--pub", "pkcs11key:edtok"], expect=0)
+    assert "signature verified" in r.stdout, r.stdout
+    # public key can be stored as a PKCS#11 data object too
+    run(["keygen", "--out", "pkcs11key:edtok4", "--pub", "pkcs11:edtok4-pub"], expect=0)
+    run(["sign", "tok.txt", "--key", "pkcs11key:edtok4"], expect=0)
+    run(["verify", "tok.txt", "--pub", "pkcs11:edtok4-pub",
+         "--signature", "tok.txt.dsse.json"], expect=0)
+    # passphrase and non-Ed25519 pkcs11key paths are rejected cleanly
+    run(["keygen", "--out", "pkcs11key:edtok-enc", "--pub", "x.pem",
+         "--passphrase-file", "pass.txt"], expect=2)
+    run(["keygen", "--out", "pkcs11key:edtok-x", "--pub", "pkcs11key:edtok-pub"],
+        expect=3)
+    run(["keygen", "--out", "pkcs11key:edtok-x", "--pub", "x.pem",
+         "--pq-out", "pkcs11key:pq", "--pq-pub", "pq.pem"], expect=3)
+    run(["keygen", "--lms-out", "pkcs11key:lms", "--lms-pub", "lms.pem"], expect=3)
+    r = run(["sign", "tok.txt", "--key", "pkcs11key:missing"], expect=2)
+    assert "not found" in r.stderr, r.stderr
+    # token key + stateful token key combine
+    run(["sign", "tok.txt", "--key", "pkcs11key:edtok",
+         "--lms-key", "pkcs11:lms"], expect=0)
+    run(["verify", "tok.txt", "--pub", "pkcs11key:edtok",
+         "--lms-pub", "lmspub.pem", "--signature", "tok.txt.dsse.json",
+         "--min-signatures", "2"], expect=0)
+
 print("m21 integration: all assertions passed")

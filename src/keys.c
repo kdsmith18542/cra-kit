@@ -128,16 +128,27 @@ int cra_key_path_is_pkcs11(const char *path) {
     return cra_pkcs11_is_path(path);
 }
 
+int cra_key_path_is_pkcs11_key(const char *path) {
+    return cra_pkcs11_is_key_path(path);
+}
+
 int cra_key_path_exists(const char *path) {
     if (!path || !*path) return 0;
     if (cra_pkcs11_is_path(path)) return cra_pkcs11_exists(path);
+    if (cra_pkcs11_is_key_path(path)) return cra_pkcs11_key_exists(path);
     return access(path, F_OK) == 0 ? 1 : 0;
+}
+
+int cra_key_generate_pkcs11_ed25519(const char *path, uint8_t pk[32]) {
+    if (!pk || !cra_pkcs11_is_key_path(path)) return -1;
+    return cra_pkcs11_key_generate(path, pk);
 }
 
 static int key_read_text(const char *path, size_t cap, char **out, size_t *len) {
     if (len) *len = 0;
     if (out) *out = NULL;
     if (!path || !out) return -1;
+    if (cra_pkcs11_is_key_path(path)) return -1;
     if (cra_pkcs11_is_path(path)) {
         char *buf = NULL;
         size_t blen = 0;
@@ -157,6 +168,7 @@ static int key_read_text(const char *path, size_t cap, char **out, size_t *len) 
 
 static int key_write_pem(const char *path, const char *pem, size_t len,
                          mode_t mode) {
+    if (cra_pkcs11_is_key_path(path)) return -1;
     if (cra_pkcs11_is_path(path))
         return cra_pkcs11_store(path, pem, len);
     return write_file_mode(path, pem, mode);
@@ -405,6 +417,8 @@ int cra_key_load_private(const char *path, uint8_t seed[32]) {
 int cra_key_load_public(const char *path, uint8_t pk[32]) {
     size_t len = 0;
     char *text = NULL;
+    if (cra_pkcs11_is_key_path(path))
+        return cra_pkcs11_key_public(path, pk);
     if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     const char *body;
     size_t blen;
@@ -945,7 +959,7 @@ static int verify_dsse(const char *text, const uint8_t pk[32],
 static int load_pubkeys(const char *pubpath, uint8_t keys[][32], int cap) {
     struct stat st;
     int n = 0;
-    if (cra_pkcs11_is_path(pubpath)) {
+    if (cra_pkcs11_is_path(pubpath) || cra_pkcs11_is_key_path(pubpath)) {
         if (cap < 1 || cra_key_load_public(pubpath, keys[0]) != 0) return -1;
         return 1;
     }
@@ -989,7 +1003,7 @@ static int key_lock_acquire(const char *path, key_lock_t *lk) {
     size_t n = strlen(path) + 6;
     lk->path = NULL;
     lk->fd = -1;
-    if (n < 6) return -1;
+    if (n < 6 || cra_pkcs11_is_key_path(path)) return -1;
     if (cra_pkcs11_is_path(path)) {
         const char *dir = getenv("XDG_RUNTIME_DIR");
         char hex[65];
@@ -1359,7 +1373,7 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
     if (!sigpath || !*sigpath) goto cleanup;
     if (pubpath && *pubpath) {
         struct stat pst;
-        if (cra_pkcs11_is_path(pubpath)) {
+        if (cra_pkcs11_is_path(pubpath) || cra_pkcs11_is_key_path(pubpath)) {
             nkeys = load_pubkeys(pubpath, keys, 64);
             if (nkeys < 0) nkeys = 0;
             revdir_set = 1;
@@ -1604,6 +1618,7 @@ int cra_sign_file_ext(const char *filepath, const char *payload_type,
     uint8_t pks[8][32], sks[8][64];
     uint8_t edsigs[8][64];
     char edkids[8][17];
+    int key_is_token[8] = {0};
     uint8_t pqsk[CRA_MLDSA_SK_BYTES], pqpk[CRA_MLDSA_PK_BYTES];
     uint8_t pqsig[CRA_MLDSA_SIG_BYTES];
     char pqkid[17] = "";
@@ -1638,6 +1653,15 @@ int cra_sign_file_ext(const char *filepath, const char *payload_type,
     if (!pae) { free(bytes); return -1; }
 
     for (int i = 0; i < nkeys && ok; i++) {
+        if (cra_pkcs11_is_key_path(keypaths[i])) {
+            if (cra_pkcs11_key_public(keypaths[i], pks[i]) != 0) {
+                ok = 0;
+                break;
+            }
+            key_is_token[i] = 1;
+            cra_keyid_hex(pks[i], edkids[i]);
+            continue;
+        }
         uint8_t seed[32];
         if (cra_key_load_private(keypaths[i], seed) != 0) { ok = 0; break; }
         cra_ed25519_keypair(seed, pks[i], sks[i]);
@@ -1652,8 +1676,15 @@ int cra_sign_file_ext(const char *filepath, const char *payload_type,
             cra_keyid_bytes(pqpk, CRA_MLDSA_PK_BYTES, pqkid);
         }
     }
-    for (int i = 0; i < nkeys && ok; i++)
-        cra_ed25519_sign(pae, pae_len, sks[i], edsigs[i]);
+    for (int i = 0; i < nkeys && ok; i++) {
+        if (key_is_token[i]) {
+            if (cra_pkcs11_key_sign(keypaths[i], pae, pae_len,
+                                    edsigs[i]) != 0)
+                ok = 0;
+        } else {
+            cra_ed25519_sign(pae, pae_len, sks[i], edsigs[i]);
+        }
+    }
     if (ok && pq_loaded) {
         if (cra_mldsa_sign(pae, pae_len, pqsk, pqsig) != 0) ok = 0;
     }
@@ -1709,8 +1740,15 @@ int cra_sign_file_ext(const char *filepath, const char *payload_type,
         }
         if (nkeys > 0) {
             uint8_t dsig[64];
-            cra_ed25519_sign((const uint8_t *)bytes, len, sks[0], dsig);
-            if (cra_sig_save(sigpath, dsig) != 0) ok = 0;
+            if (key_is_token[0]) {
+                if (cra_pkcs11_key_sign(keypaths[0],
+                                        (const uint8_t *)bytes, len,
+                                        dsig) != 0)
+                    ok = 0;
+            } else {
+                cra_ed25519_sign((const uint8_t *)bytes, len, sks[0], dsig);
+            }
+            if (ok && cra_sig_save(sigpath, dsig) != 0) ok = 0;
         }
         if (ok && dsse_write_entries(dssepath, payload_type,
                                      (const unsigned char *)bytes, len,

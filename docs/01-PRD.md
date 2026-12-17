@@ -38,14 +38,14 @@ Package-manifest scanners miss what the linker actually pulled into `firmware.el
 - `init`, `keygen`, `sbom`, `sign`, `verify`, `vex`, `check`, `cbom`, `docs`, `diff`, `dsse`; PKCS#11-backed key/state paths (`pkcs11:LABEL`) across key commands.
 - Inputs: ELF artifact (Build-ID and dynamic/producer metadata), GNU ld/LLD and dedicated ARM armlink/Keil and IAR ILINK linker maps, `compile_commands.json`, build log, dpkg/apk sysroot databases, rpm manifests and Yocto SPDX JSON.
 - Outputs: CycloneDX 1.6 JSON (`--cdx`), SPDX 2.3 JSON (`--spdx`), detached Ed25519 signature (`.sig`), DSSE envelope (`.dsse.json`), CycloneDX VEX export, CBOM, Technical File templates, SARIF 2.1.0, deterministic offline OSV/KEV snapshots via the optional helper script.
-- Signing: Ed25519, optional ML-DSA-65, optional stateful HSS/LMS and XMSS, encrypted private keys, threshold verification, algorithm-specific policy requirements, signed revocation lists, PKCS#11-backed key/state storage (`pkcs11:LABEL` paths) and an external HSM/PKCS#11 DSSE signing workflow (`dsse pae` / `dsse attach`).
+- Signing: Ed25519, optional ML-DSA-65, optional stateful HSS/LMS and XMSS, encrypted private keys, threshold verification, algorithm-specific policy requirements, signed revocation lists, PKCS#11-backed key/state storage (`pkcs11:LABEL` paths), token-resident non-extractable Ed25519 keys (`pkcs11key:LABEL`) and an external HSM DSSE signing workflow (`dsse pae` / `dsse attach`).
 - Vulnerability evaluation: VEX triage store, OpenVEX and CycloneDX VEX input, CISA KEV snapshot content and staleness, OSV-style offline records with ecosystem/package/version-range matching (`--vuln`), KEV resolution through OSV records.
 - CI gate: signature verification, SBOM-to-binary hash binding, age checks, KEV/VEX evaluation, explicit `--strict`, and optional declarative policy rules (`.crakit/policy.toml`).
 
 ### Future work
 
-- Upstream submission of the OSS-Fuzz project files in `oss-fuzz/` to google/oss-fuzz.
-- Token-side EdDSA/ML-DSA signing mechanisms where a PKCS#11 provider supports them (current in-process PKCS#11 integration stores key material and stateful state in the token; `dsse pae`/`attach` supports external token-side Ed25519 signing).
+- Upstream submission of the OSS-Fuzz project files in `oss-fuzz/` to google/oss-fuzz (PR open; pending Google CLA and review).
+- Token-side ML-DSA/LMS/XMSS signing mechanisms where a PKCS#11 provider supports them (token-side Ed25519 signing and token-backed storage/state for all key types are implemented).
 
 ### Out of scope
 

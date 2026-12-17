@@ -5,6 +5,38 @@ All notable changes to cra-kit are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-17
+
+### Added
+
+- Token-resident non-extractable Ed25519 keys (`pkcs11key:LABEL`):
+  - `keygen --out pkcs11key:LABEL --pub OUT` generates an Ed25519 key pair
+    inside the PKCS#11 token using `CKM_EC_EDWARDS_KEY_PAIR_GEN` with
+    `CKA_SENSITIVE=true`, `CKA_EXTRACTABLE=false` and `CKA_SIGN=true`.
+    `--passphrase-file` and non-Ed25519 `pkcs11key:` paths are rejected;
+    existing token key objects are not overwritten without `--force`.
+  - `sign`/`sbom --key pkcs11key:LABEL` sign DSSE PAE payloads and detached
+    `.sig` signatures via `C_SignInit(CKM_EDDSA)`/`C_Sign`; private key
+    bytes never enter process memory.
+  - `verify`/`check --pub pkcs11key:LABEL` loads the token public key from
+    `CKA_EC_POINT`; `keygen --pub` may also store the public key as a
+    `pkcs11:LABEL` token data object.
+  - SoftHSM2 integration tests extended to cover token key generation,
+    overwrite/cross-algorithm/passphrase restrictions, in-token signing,
+    verification via token public keys, SBOM/check integration, and
+    combined token Ed25519 + stateful token keys.
+- Upstream OSS-Fuzz project submission opened at
+  https://github.com/google/oss-fuzz/pull/16828 (project files in
+  `oss-fuzz/`); license header and change checks pass, CLA signature and
+  upstream review remain.
+
+### Changed
+
+- Version bumped to 1.5.0; README, man page and architecture/functional/
+  security/PQC/plan/assurance docs updated for `pkcs11key:` token keys.
+- `keygen` suppresses the unencrypted-key warning when the Ed25519 private
+  key is a non-extractable token key object.
+
 ## [1.4.0] - 2026-12-16
 
 ### Added
@@ -229,6 +261,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libFuzzer targets with nightly fuzzing, and a 50kLOC performance
   benchmark.
 
+[1.5.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.1.0...v1.2.0

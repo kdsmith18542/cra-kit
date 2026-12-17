@@ -33,6 +33,10 @@ static int is_p11(const char *p) {
     return p && strncmp(p, "pkcs11:", 7) == 0;
 }
 
+static int is_p11key(const char *p) {
+    return p && strncmp(p, "pkcs11key:", 10) == 0;
+}
+
 int cmd_keygen(int argc, char **argv) {
     const char *out = "key.pem", *pub = "pub.pem";
     const char *pq_out = NULL, *pq_pub = NULL, *pass_file = NULL;
@@ -133,37 +137,72 @@ int cmd_keygen(int argc, char **argv) {
         encrypted = 1;
     }
 
+    if ((pq_out && (is_p11key(pq_out) || is_p11key(pq_pub))) ||
+        (lms_out && (is_p11key(lms_out) || is_p11key(lms_pub))) ||
+        (xmss_out && (is_p11key(xmss_out) || is_p11key(xmss_pub)))) {
+        fprintf(stderr, "keygen: pkcs11key: paths are supported for Ed25519 keys only\n");
+        return CRA_EXIT_USAGE;
+    }
     uint8_t seed[32], pk[32], sk[64];
     memset(seed, 0, sizeof seed);
     memset(sk, 0, sizeof sk);
+    if (do_ed && is_p11key(pub)) {
+        fprintf(stderr, "keygen: --pub cannot be a pkcs11key: token key path\n");
+        return CRA_EXIT_USAGE;
+    }
     if (do_ed) {
-        if (cra_random_bytes(seed, sizeof(seed)) != 0) {
-            fprintf(stderr, "keygen: cannot read random bytes from /dev/urandom\n");
-            return CRA_EXIT_POLICY_FAIL;
+        if (is_p11key(out)) {
+            if (encrypted) {
+                fprintf(stderr, "keygen: --passphrase-file is not applicable to "
+                                "pkcs11key: token key objects\n");
+                goto fail;
+            }
+            if (cra_key_generate_pkcs11_ed25519(out, pk) != 0) {
+                fprintf(stderr, "keygen: cannot generate PKCS#11 Ed25519 key %s\n", out);
+                goto fail;
+            }
+            if (cra_key_save_public(pub, pk) != 0) {
+                fprintf(stderr, "keygen: cannot write public key %s\n", pub);
+                goto fail;
+            }
+            char keyid[17];
+            cra_keyid_hex(pk, keyid);
+            printf("keygen: wrote private key %s (PKCS#11 token key object, "
+                   "non-extractable)\n", out);
+            if (is_p11(pub))
+                printf("keygen: wrote public key %s (PKCS#11 token)\n", pub);
+            else
+                printf("keygen: wrote public key %s (SPKI PEM)\n", pub);
+            printf("keygen: keyid %s (SHA-256(pub)[0:8])\n", keyid);
+        } else {
+            if (cra_random_bytes(seed, sizeof(seed)) != 0) {
+                fprintf(stderr, "keygen: cannot read random bytes from /dev/urandom\n");
+                return CRA_EXIT_POLICY_FAIL;
+            }
+            cra_ed25519_keypair(seed, pk, sk);
+            if ((encrypted ? cra_key_save_private_enc(out, seed, pass)
+                           : cra_key_save_private(out, seed)) != 0) {
+                fprintf(stderr, "keygen: cannot write private key %s\n", out);
+                goto fail;
+            }
+            if (cra_key_save_public(pub, pk) != 0) {
+                fprintf(stderr, "keygen: cannot write public key %s\n", pub);
+                goto fail;
+            }
+            char keyid[17];
+            cra_keyid_hex(pk, keyid);
+            if (is_p11(out))
+                printf("keygen: wrote private key %s (PKCS#11 token, %s)\n", out,
+                       encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
+            else
+                printf("keygen: wrote private key %s (0600, %s)\n", out,
+                       encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
+            if (is_p11(pub))
+                printf("keygen: wrote public key %s (PKCS#11 token)\n", pub);
+            else
+                printf("keygen: wrote public key %s (SPKI PEM)\n", pub);
+            printf("keygen: keyid %s (SHA-256(pub)[0:8])\n", keyid);
         }
-        cra_ed25519_keypair(seed, pk, sk);
-        if ((encrypted ? cra_key_save_private_enc(out, seed, pass)
-                       : cra_key_save_private(out, seed)) != 0) {
-            fprintf(stderr, "keygen: cannot write private key %s\n", out);
-            goto fail;
-        }
-        if (cra_key_save_public(pub, pk) != 0) {
-            fprintf(stderr, "keygen: cannot write public key %s\n", pub);
-            goto fail;
-        }
-        char keyid[17];
-        cra_keyid_hex(pk, keyid);
-        if (is_p11(out))
-            printf("keygen: wrote private key %s (PKCS#11 token, %s)\n", out,
-                   encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
-        else
-            printf("keygen: wrote private key %s (0600, %s)\n", out,
-                   encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
-        if (is_p11(pub))
-            printf("keygen: wrote public key %s (PKCS#11 token)\n", pub);
-        else
-            printf("keygen: wrote public key %s (SPKI PEM)\n", pub);
-        printf("keygen: keyid %s (SHA-256(pub)[0:8])\n", keyid);
     }
 
     if (pq_out) {
@@ -281,7 +320,7 @@ int cmd_keygen(int argc, char **argv) {
     memset(seed, 0, sizeof seed);
     memset(sk, 0, sizeof sk);
     memset(pass, 0, sizeof pass);
-    if (!encrypted)
+    if (!encrypted && !(do_ed && is_p11key(out)))
         fprintf(stderr, "warning: unencrypted private key — protect it; use KMS/HSM in production\n");
     return 0;
 

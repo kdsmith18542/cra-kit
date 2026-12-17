@@ -1,0 +1,5 @@
+# SoftHSMv2/OpenSSL 3.0 leaks small ASN.1 allocations during CKM_EDDSA
+# operations inside the dlopen'd PKCS#11 provider. Suppress only leaks whose
+# allocation stack includes libcrypto (cra-kit's own allocations remain
+# checked by LeakSanitizer).
+leak:libcrypto

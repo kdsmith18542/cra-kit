@@ -82,15 +82,13 @@ const char *cra_pkcs11_label(const char *path) {
     return path + sizeof(CRA_PKCS11_PREFIX) - 1;
 }
 
-static int path_label(const char *path, const char **label, size_t *label_len) {
-    const char *l;
-    size_t n;
-    if (!cra_pkcs11_is_path(path)) {
-        p11_msg("invalid key path (expected pkcs11:LABEL)");
-        return -1;
-    }
-    l = cra_pkcs11_label(path);
-    n = strlen(l);
+int cra_pkcs11_is_key_path(const char *path) {
+    return path && strncmp(path, CRA_PKCS11_KEY_PREFIX,
+                           sizeof(CRA_PKCS11_KEY_PREFIX) - 1) == 0;
+}
+
+static int validate_label(const char *l, const char **label, size_t *label_len) {
+    size_t n = strlen(l);
     if (n == 0 || n > P11_MAX_LABEL) {
         p11_msg("invalid object label length (1..%u)", P11_MAX_LABEL);
         return -1;
@@ -105,6 +103,24 @@ static int path_label(const char *path, const char **label, size_t *label_len) {
     *label = l;
     *label_len = n;
     return 0;
+}
+
+static int path_label(const char *path, const char **label, size_t *label_len) {
+    if (!cra_pkcs11_is_path(path)) {
+        p11_msg("invalid key path (expected pkcs11:LABEL)");
+        return -1;
+    }
+    return validate_label(cra_pkcs11_label(path), label, label_len);
+}
+
+static int key_path_label(const char *path, const char **label,
+                          size_t *label_len) {
+    if (!cra_pkcs11_is_key_path(path)) {
+        p11_msg("invalid token key path (expected pkcs11key:LABEL)");
+        return -1;
+    }
+    return validate_label(path + sizeof(CRA_PKCS11_KEY_PREFIX) - 1,
+                          label, label_len);
 }
 
 static int get_pin(char *out, size_t out_sz) {
@@ -288,9 +304,9 @@ static int p11_open(p11_t *c) {
     return 0;
 }
 
-static int p11_find(p11_t *c, const char *label, size_t label_len,
-                    CK_OBJECT_HANDLE *obj, int *found) {
-    CK_OBJECT_CLASS cls = CKO_DATA;
+static int p11_find_class(p11_t *c, CK_OBJECT_CLASS cls,
+                          const char *label, size_t label_len,
+                          CK_OBJECT_HANDLE *obj, int *found) {
     CK_ATTRIBUTE tmpl[2];
     CK_OBJECT_HANDLE objs[2];
     CK_ULONG n = 0;
@@ -323,46 +339,57 @@ static int p11_find(p11_t *c, const char *label, size_t label_len,
     return 0;
 }
 
-static int p11_get_value(p11_t *c, CK_OBJECT_HANDLE obj,
-                         char **out, size_t *out_len) {
+static int p11_find(p11_t *c, const char *label, size_t label_len,
+                    CK_OBJECT_HANDLE *obj, int *found) {
+    return p11_find_class(c, CKO_DATA, label, label_len, obj, found);
+}
+
+static int p11_get_attr(p11_t *c, CK_OBJECT_HANDLE obj, CK_ATTRIBUTE_TYPE type,
+                        unsigned char *buf, size_t cap, size_t *out_len) {
     CK_ATTRIBUTE a;
     CK_RV rv;
-    char *buf;
-
-    *out = NULL;
     *out_len = 0;
-    a.type = CKA_VALUE;
+    a.type = type;
     a.pValue = NULL;
     a.ulValueLen = 0;
     rv = c->f->C_GetAttributeValue(c->session, obj, &a, 1);
     if (rv != CKR_OK && rv != CKR_BUFFER_TOO_SMALL)
         return p11_rv_fail("C_GetAttributeValue(size)", rv);
-    if (a.ulValueLen > P11_MAX_OBJECT_BYTES) {
-        p11_msg("token object too large (%lu bytes, max %u)",
-                (unsigned long)a.ulValueLen, P11_MAX_OBJECT_BYTES);
+    if (a.ulValueLen > cap) {
+        p11_msg("token attribute too large (%lu bytes, max %zu)",
+                (unsigned long)a.ulValueLen, cap);
         return -1;
     }
     size_t len = (size_t)a.ulValueLen;
-    buf = malloc(len + 1);
+    a.pValue = buf;
+    a.ulValueLen = (CK_ULONG)cap;
+    rv = c->f->C_GetAttributeValue(c->session, obj, &a, 1);
+    if (rv != CKR_OK) return p11_rv_fail("C_GetAttributeValue", rv);
+    if ((size_t)a.ulValueLen != len) {
+        p11_msg("token attribute size changed while reading");
+        return -1;
+    }
+    *out_len = len;
+    return 0;
+}
+
+static int p11_get_value(p11_t *c, CK_OBJECT_HANDLE obj,
+                         char **out, size_t *out_len) {
+    unsigned char *buf;
+    size_t len = 0;
+    *out = NULL;
+    *out_len = 0;
+    buf = malloc(P11_MAX_OBJECT_BYTES + 1);
     if (!buf) {
         p11_msg("out of memory");
         return -1;
     }
-    a.pValue = buf;
-    a.ulValueLen = (CK_ULONG)len;
-    rv = c->f->C_GetAttributeValue(c->session, obj, &a, 1);
-    if (rv != CKR_OK) {
-        p11_rv_fail("C_GetAttributeValue", rv);
-        free(buf);
-        return -1;
-    }
-    if ((size_t)a.ulValueLen != len) {
-        p11_msg("token object size changed while reading");
+    if (p11_get_attr(c, obj, CKA_VALUE, buf, P11_MAX_OBJECT_BYTES, &len) != 0) {
         free(buf);
         return -1;
     }
     buf[len] = '\0';
-    *out = buf;
+    *out = (char *)buf;
     *out_len = len;
     return 0;
 }
@@ -447,11 +474,7 @@ int cra_pkcs11_store(const char *path, const char *data, size_t len) {
     tmpl[3].type = CKA_MODIFIABLE; tmpl[3].pValue = &m; tmpl[3].ulValueLen = sizeof(m);
     tmpl[4].type = CKA_LABEL; tmpl[4].pValue = (void *)label; tmpl[4].ulValueLen = (CK_ULONG)label_len;
     tmpl[5].type = CKA_VALUE; tmpl[5].pValue = (void *)data; tmpl[5].ulValueLen = (CK_ULONG)len;
-    CK_ATTRIBUTE appattr;
-    appattr.type = CKA_APPLICATION;
-    appattr.pValue = (void *)app;
-    appattr.ulValueLen = sizeof(app) - 1;
-    (void)appattr; /* keep template compact: class/token/private/modifiable/label/value */
+    (void)app;
     rv = c.f->C_CreateObject(c.session, tmpl, 6, &newobj);
     if (rv != CKR_OK) {
         p11_rv_fail("C_CreateObject", rv);
@@ -475,6 +498,200 @@ int cra_pkcs11_store(const char *path, const char *data, size_t len) {
         (void)c.f->C_DestroyObject(c.session, newobj);
         goto out;
     }
+    rc = 0;
+out:
+    p11_close(&c);
+    return rc;
+}
+
+/* ---- token-resident Ed25519 key objects (pkcs11key:LABEL) ---- */
+
+static int p11_find_any_class(p11_t *c, const char *label, size_t label_len,
+                              CK_OBJECT_HANDLE *obj, int *found) {
+    int f = 0;
+    CK_OBJECT_HANDLE h = 0;
+    if (p11_find_class(c, CKO_PRIVATE_KEY, label, label_len, &h, &f) != 0)
+        return -1;
+    if (f) { *obj = h; *found = 1; return 0; }
+    if (p11_find_class(c, CKO_PUBLIC_KEY, label, label_len, &h, &f) != 0)
+        return -1;
+    *found = f;
+    *obj = h;
+    return 0;
+}
+
+static int p11_destroy_class(p11_t *c, CK_OBJECT_CLASS cls,
+                             const char *label, size_t label_len) {
+    for (int tries = 0; tries < 8; tries++) {
+        CK_OBJECT_HANDLE obj = 0;
+        int found = 0;
+        if (p11_find_class(c, cls, label, label_len, &obj, &found) != 0)
+            return -1;
+        if (!found) return 0;
+        CK_RV rv = c->f->C_DestroyObject(c->session, obj);
+        if (rv != CKR_OK) return p11_rv_fail("C_DestroyObject", rv);
+    }
+    p11_msg("too many existing key objects for label");
+    return -1;
+}
+
+static int parse_ed_point(const unsigned char *buf, size_t len,
+                          uint8_t pk[32]) {
+    if (len == 34 && buf[0] == 0x04 && buf[1] == 0x20) {
+        memcpy(pk, buf + 2, 32);
+        return 0;
+    }
+    if (len == 32) {
+        memcpy(pk, buf, 32);
+        return 0;
+    }
+    p11_msg("unsupported EC point encoding for Ed25519 public key");
+    return -1;
+}
+
+static int p11_key_public_handle(p11_t *c, CK_OBJECT_HANDLE pub, uint8_t pk[32]) {
+    unsigned char buf[128];
+    size_t len = 0;
+    if (p11_get_attr(c, pub, CKA_EC_POINT, buf, sizeof buf, &len) != 0)
+        return -1;
+    return parse_ed_point(buf, len, pk);
+}
+
+int cra_pkcs11_key_exists(const char *path) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE obj = 0;
+    int found = 0, rc;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    rc = p11_find_any_class(&c, label, label_len, &obj, &found);
+    p11_close(&c);
+    if (rc != 0) return -1;
+    return found ? 1 : 0;
+}
+
+int cra_pkcs11_key_public(const char *path, uint8_t pk[32]) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE pub = 0;
+    int found = 0, rc;
+    if (!pk) return -1;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    rc = p11_find_class(&c, CKO_PUBLIC_KEY, label, label_len, &pub, &found);
+    if (rc == 0 && !found) {
+        p11_msg("public key object not found: %s", path);
+        rc = -1;
+    }
+    if (rc == 0) rc = p11_key_public_handle(&c, pub, pk);
+    p11_close(&c);
+    return rc;
+}
+
+int cra_pkcs11_key_generate(const char *path, uint8_t pk[32]) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE pub = 0, priv = 0;
+    CK_RV rv;
+    int rc = -1;
+    static const unsigned char ed25519_oid[] = {0x06, 0x03, 0x2b, 0x65, 0x70};
+
+    if (!pk) return -1;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    if (p11_destroy_class(&c, CKO_PRIVATE_KEY, label, label_len) != 0)
+        goto out;
+    if (p11_destroy_class(&c, CKO_PUBLIC_KEY, label, label_len) != 0)
+        goto out;
+
+    CK_MECHANISM mech;
+    mech.mechanism = CKM_EC_EDWARDS_KEY_PAIR_GEN;
+    mech.pParameter = NULL;
+    mech.ulParameterLen = 0;
+    CK_BBOOL t = CK_TRUE, fa = CK_FALSE, tr = CK_TRUE;
+    CK_ATTRIBUTE pubt[5];
+    pubt[0].type = CKA_TOKEN; pubt[0].pValue = &t; pubt[0].ulValueLen = sizeof(t);
+    pubt[1].type = CKA_PRIVATE; pubt[1].pValue = &fa; pubt[1].ulValueLen = sizeof(fa);
+    pubt[2].type = CKA_VERIFY; pubt[2].pValue = &tr; pubt[2].ulValueLen = sizeof(tr);
+    pubt[3].type = CKA_LABEL; pubt[3].pValue = (void *)label; pubt[3].ulValueLen = (CK_ULONG)label_len;
+    pubt[4].type = CKA_EC_PARAMS; pubt[4].pValue = (void *)ed25519_oid; pubt[4].ulValueLen = sizeof(ed25519_oid);
+    CK_ATTRIBUTE privt[6];
+    privt[0].type = CKA_TOKEN; privt[0].pValue = &t; privt[0].ulValueLen = sizeof(t);
+    privt[1].type = CKA_PRIVATE; privt[1].pValue = &t; privt[1].ulValueLen = sizeof(t);
+    privt[2].type = CKA_SIGN; privt[2].pValue = &tr; privt[2].ulValueLen = sizeof(tr);
+    privt[3].type = CKA_SENSITIVE; privt[3].pValue = &t; privt[3].ulValueLen = sizeof(t);
+    privt[4].type = CKA_EXTRACTABLE; privt[4].pValue = &fa; privt[4].ulValueLen = sizeof(fa);
+    privt[5].type = CKA_LABEL; privt[5].pValue = (void *)label; privt[5].ulValueLen = (CK_ULONG)label_len;
+    rv = c.f->C_GenerateKeyPair(c.session, &mech, pubt, 5, privt, 6,
+                                &pub, &priv);
+    if (rv != CKR_OK) {
+        p11_rv_fail("C_GenerateKeyPair", rv);
+        goto out;
+    }
+    if (p11_key_public_handle(&c, pub, pk) != 0) {
+        (void)c.f->C_DestroyObject(c.session, priv);
+        (void)c.f->C_DestroyObject(c.session, pub);
+        goto out;
+    }
+    rc = 0;
+out:
+    p11_close(&c);
+    return rc;
+}
+
+int cra_pkcs11_key_sign(const char *path, const uint8_t *msg, size_t len,
+                        uint8_t sig[64]) {
+    const char *label;
+    size_t label_len;
+    p11_t c;
+    CK_OBJECT_HANDLE priv = 0;
+    int found = 0, rc = -1;
+    CK_RV rv;
+    static const uint8_t empty = 0;
+
+    if (!sig || (len && !msg)) return -1;
+    if (key_path_label(path, &label, &label_len) != 0) return -1;
+    if (p11_open(&c) != 0) return -1;
+    rc = p11_find_class(&c, CKO_PRIVATE_KEY, label, label_len, &priv, &found);
+    if (rc == 0 && !found) {
+        p11_msg("private key object not found: %s", path);
+        rc = -1;
+    }
+    if (rc != 0) goto out;
+    CK_EDDSA_PARAMS params;
+    memset(&params, 0, sizeof params);
+    params.phFlag = CK_FALSE;
+    params.ulContextDataLen = 0;
+    params.pContextData = NULL;
+    CK_MECHANISM mech;
+    mech.mechanism = CKM_EDDSA;
+    mech.pParameter = &params;
+    mech.ulParameterLen = sizeof(params);
+    rv = c.f->C_SignInit(c.session, &mech, priv);
+    if (rv != CKR_OK) {
+        p11_rv_fail("C_SignInit", rv);
+        rc = -1;
+        goto out;
+    }
+    unsigned char out[80];
+    CK_ULONG outlen = sizeof out;
+    rv = c.f->C_Sign(c.session, (CK_BYTE_PTR)(msg ? msg : &empty),
+                     (CK_ULONG)len, out, &outlen);
+    if (rv != CKR_OK) {
+        p11_rv_fail("C_Sign", rv);
+        rc = -1;
+        goto out;
+    }
+    if (outlen != 64) {
+        p11_msg("unexpected Ed25519 signature length %lu from token",
+                (unsigned long)outlen);
+        rc = -1;
+        goto out;
+    }
+    memcpy(sig, out, 64);
     rc = 0;
 out:
     p11_close(&c);

@@ -14,8 +14,10 @@
 #ifndef CRA_PKCS11_PROVIDER_H
 #define CRA_PKCS11_PROVIDER_H
 #include <stddef.h>
+#include <stdint.h>
 
 #define CRA_PKCS11_PREFIX "pkcs11:"
+#define CRA_PKCS11_KEY_PREFIX "pkcs11key:"
 
 /* 1 when path starts with "pkcs11:", else 0. */
 int cra_pkcs11_is_path(const char *path);
@@ -28,5 +30,15 @@ int cra_pkcs11_load(const char *path, char **out, size_t *out_len);
 /* Create or replace object bytes (replace destroys the old object first;
  * under the caller's lock; fail-closed if creation fails). 0 ok, -1 error. */
 int cra_pkcs11_store(const char *path, const char *data, size_t len);
+
+/* Token-resident Ed25519 key objects addressed as "pkcs11key:LABEL".
+ * These are generated inside the token (CKM_EC_EDWARDS_KEY_PAIR_GEN) and
+ * signed with CKM_EDDSA; the private key is non-extractable. */
+int cra_pkcs11_is_key_path(const char *path);
+int cra_pkcs11_key_exists(const char *path);
+int cra_pkcs11_key_generate(const char *path, uint8_t pk[32]);
+int cra_pkcs11_key_public(const char *path, uint8_t pk[32]);
+int cra_pkcs11_key_sign(const char *path, const uint8_t *msg, size_t len,
+                        uint8_t sig[64]);
 
 #endif

@@ -1,4 +1,4 @@
-.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.4.0" "User Commands"
+.TH CRA-KIT 1 "2026-12-17" "cra-kit 1.5.0" "User Commands"
 .SH NAME
 cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
 .SH SYNOPSIS
@@ -22,8 +22,11 @@ signatures, VEX, KEV and OSV-style vulnerability data.
 .PP
 The tool makes no network requests. Missing or unreadable evidence is
 reported as a failure or skip, never as a clean result. Key paths may be
-files or PKCS#11 token objects written as
-.BR pkcs11:LABEL
+files, PKCS#11 token data objects written as
+.BR pkcs11:LABEL ,
+or (for Ed25519 keys) token-resident non-extractable key objects written
+as
+.B pkcs11key:LABEL
 (see ENVIRONMENT). An optional
 separate helper script
 .B refresh_snapshots.py
@@ -65,11 +68,22 @@ identifier (first 8 bytes of SHA-256 of the public key as 16 hex
 characters) per algorithm. Refuses to overwrite existing key files without
 .BR \-\-force .
 Unencrypted private keys produce a warning. Private and public key paths
-may be files or
+may be files,
 .B pkcs11:LABEL
-token objects; when a token path is used, key material is stored as a
-PIN-protected CKO_DATA object and existing objects are not overwritten
-without
+token data objects, or (for
+.B \-\-out
+only) a
+.B pkcs11key:LABEL
+token key object. With a pkcs11key: output an Ed25519 key pair is
+generated inside the token with a non-extractable private key
+(CKM_EC_EDWARDS_KEY_PAIR_GEN); signing uses CKM_EDDSA so key bytes never
+enter process memory, and
+.B \-\-pub pkcs11key:LABEL
+can be used for verification. pkcs11key: is Ed25519-only and cannot be
+combined with
+.BR \-\-passphrase-file .
+With pkcs11: data-object paths, key material is stored as a PIN-protected
+CKO_DATA object; existing objects/key objects are not overwritten without
 .BR \-\-force .
 .TP
 .B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-pkg-db DIR] [\-\-rpm-manifest FILE] [\-\-yocto-spdx FILE]... [\-\-elf-deps] [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-lms-key lms.pem] [\-\-xmss-key xmss.pem] [\-\-cdx OUT] [\-\-spdx OUT]
@@ -122,10 +136,12 @@ add stateful HSS/LMS and XMSS signatures. Each signed output FILE gets
 FILE.sig (detached Ed25519 signature from the first key, when given) and
 FILE.dsse.json (DSSE envelope with one signature per key). Any key path may
 be a
-.B pkcs11:LABEL
-token object; stateful HSS/LMS and XMSS state is loaded from and persisted
-back to the token under an advisory lock (destroy-old/create-new with
-read-back verification, fail-closed).
+.BR pkcs11:LABEL
+token data object or (for Ed25519 keys)
+.BR pkcs11key:LABEL ,
+which signs in-token via CKM_EDDSA; stateful HSS/LMS and XMSS state is
+loaded from and persisted back to the token under an advisory lock
+(destroy-old/create-new with read-back verification, fail-closed).
 .TP
 .B sign FILE [\-\-key PRIVATE.pem]... [\-\-pq-key PQ.pem] [\-\-lms-key LMS.pem] [\-\-xmss-key XMSS.pem] [\-\-type MIME]
 Sign any file with up to 8 Ed25519 keys and optional ML-DSA-65, HSS/LMS

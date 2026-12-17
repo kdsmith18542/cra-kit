@@ -1,6 +1,6 @@
 # 06 — Roadmap and Quality Gates
 
-## Current state (v1.4.0)
+## Current state (v1.5.0)
 
 Implemented and tested:
 
@@ -9,7 +9,7 @@ Implemented and tested:
 - `sbom`: build-truth SBOM from linker maps (native GNU ld/LLD, dedicated ARM armlink/Keil and IAR ILINK parsers, generic fallback), `compile_commands.json`, build log and ELF (ELF32/ELF64, little- and big-endian Build-ID plus `DT_NEEDED`, `RUNPATH`/`RPATH` and `.comment` metadata, and optional `--elf-deps` DT_NEEDED components/dependency edges); package ownership enrichment from dpkg/apk sysroot databases, rpm manifests and Yocto SPDX 2.2/2.3 JSON; deterministic CycloneDX 1.6 and SPDX 2.3 output; detached and multi-signature DSSE output with Ed25519, ML-DSA-65, HSS/LMS and XMSS.
 - `sign`: sign any file with one or more Ed25519 keys and optional ML-DSA-65, HSS/LMS and XMSS keys (detached Ed25519 + DSSE).
 - `verify`: offline verification of detached or DSSE signatures for all four algorithms; keyring directories with `revoked.txt` or DSSE-signed revocation lists; `--min-signatures` threshold; `--pq-pub`, `--lms-pub`, `--xmss-pub`; `pkcs11:LABEL` public-key paths.
-- PKCS#11 key storage: `pkcs11:LABEL` paths for private/public keys and HSS/LMS/XMSS state via a runtime-loaded provider (`CRA_KIT_PKCS11_MODULE`/`_TOKEN`/`_PIN`), with SoftHSM2 integration tests in CI.
+- PKCS#11 key storage and signing: `pkcs11:LABEL` paths for private/public keys and HSS/LMS/XMSS state, and `pkcs11key:LABEL` non-extractable Ed25519 token key objects signed via `CKM_EDDSA`, through a runtime-loaded provider (`CRA_KIT_PKCS11_MODULE`/`_TOKEN`/`_PIN`), with SoftHSM2 integration tests in CI.
 - `dsse`: external HSM/PKCS#11 signing workflow (`dsse pae` exports DSSE PAE bytes; `dsse attach` assembles a validated DSSE envelope from an externally produced Ed25519 signature).
 - Snapshot helper: optional stdlib-only `scripts/refresh_snapshots.py` builds deterministic `.crakit/vuln.json` and `.crakit/kev.json` snapshots from OSV API queries for SBOM purls, local OSV/KEV JSON and the CISA KEV feed, with atomic writes and offline merge modes.
 - `vex`: append-only triage store (`.crakit/vex.jsonl`), deterministic CycloneDX VEX export; `check` also accepts CycloneDX VEX and OpenVEX files.
@@ -33,8 +33,8 @@ Implemented and tested:
 
 ## Roadmap
 
-- Submit the OSS-Fuzz project files in `oss-fuzz/` upstream to google/oss-fuzz for continuous fuzzing on the OSS-Fuzz infrastructure.
-- Token-side EdDSA/ML-DSA signing mechanisms where a PKCS#11 provider supports them (PKCS#11 token-backed storage and external token-side Ed25519 signing are implemented).
+- Upstream OSS-Fuzz submission (`https://github.com/google/oss-fuzz/pull/16828`) is open; header/check-changes pass and it is awaiting the maintainer's Google CLA signature and upstream review.
+- Token-side ML-DSA/HSS-LMS/XMSS signing mechanisms where a PKCS#11 provider supports them (token-side Ed25519 signing and token-backed storage/state for all key types are implemented).
 
 ## Success metrics
 

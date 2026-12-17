@@ -14,7 +14,12 @@ int cra_random_bytes(void *buf, size_t n);
  * by CRA_KIT_PKCS11_MODULE / CRA_KIT_PKCS11_TOKEN / CRA_KIT_PKCS11_PIN(_FILE).
  * cra_key_path_exists returns 1 if present, 0 if absent, -1 on error. */
 int cra_key_path_is_pkcs11(const char *path);
+int cra_key_path_is_pkcs11_key(const char *path);
 int cra_key_path_exists(const char *path);
+
+/* Generate a token-resident, non-extractable Ed25519 key pair in a PKCS#11
+ * token (path "pkcs11key:LABEL") and return its 32-byte public key. */
+int cra_key_generate_pkcs11_ed25519(const char *path, uint8_t pk[32]);
 
 /* Base64 (standard alphabet, padding). Returns written length (excl. NUL)
  * or -1 on overflow/invalid input. Decode ignores ASCII whitespace. */
