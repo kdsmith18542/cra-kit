@@ -29,6 +29,10 @@ static int read_passphrase(const char *path, char *out, size_t out_sz) {
     return rc;
 }
 
+static int is_p11(const char *p) {
+    return p && strncmp(p, "pkcs11:", 7) == 0;
+}
+
 int cmd_keygen(int argc, char **argv) {
     const char *out = "key.pem", *pub = "pub.pem";
     const char *pq_out = NULL, *pq_pub = NULL, *pass_file = NULL;
@@ -95,16 +99,28 @@ int cmd_keygen(int argc, char **argv) {
     /* Standalone LMS/XMSS keygen skips the default Ed25519 pair; explicit
      * --out/--pub, ML-DSA flags, or no new flags still generate Ed25519. */
     int do_ed = out_set || pub_set || pq_out || pq_pub || (!lms_out && !xmss_out);
-    if (!force &&
-        ((do_ed && (access(out, F_OK) == 0 || access(pub, F_OK) == 0)) ||
-         (pq_out && access(pq_out, F_OK) == 0) ||
-         (pq_pub && access(pq_pub, F_OK) == 0) ||
-         (lms_out && access(lms_out, F_OK) == 0) ||
-         (lms_pub && access(lms_pub, F_OK) == 0) ||
-         (xmss_out && access(xmss_out, F_OK) == 0) ||
-         (xmss_pub && access(xmss_pub, F_OK) == 0))) {
-        fprintf(stderr, "keygen: refusing to overwrite existing key file (use --force)\n");
-        return CRA_EXIT_POLICY_FAIL;
+    {
+        int exists = 0, check_err = 0, r;
+        const char *paths[8];
+        int np = 0;
+        if (do_ed) { paths[np++] = out; paths[np++] = pub; }
+        if (pq_out) { paths[np++] = pq_out; paths[np++] = pq_pub; }
+        if (lms_out) { paths[np++] = lms_out; paths[np++] = lms_pub; }
+        if (xmss_out) { paths[np++] = xmss_out; paths[np++] = xmss_pub; }
+        for (int pi = 0; pi < np; pi++) {
+            r = cra_key_path_exists(paths[pi]);
+            if (r < 0) check_err = 1;
+            else if (r == 1) exists = 1;
+        }
+        if (check_err) {
+            fprintf(stderr, "keygen: cannot check existing key path "
+                            "(PKCS#11 configuration or token error)\n");
+            return CRA_EXIT_POLICY_FAIL;
+        }
+        if (!force && exists) {
+            fprintf(stderr, "keygen: refusing to overwrite existing key file (use --force)\n");
+            return CRA_EXIT_POLICY_FAIL;
+        }
     }
 
     char pass[256];
@@ -137,9 +153,16 @@ int cmd_keygen(int argc, char **argv) {
         }
         char keyid[17];
         cra_keyid_hex(pk, keyid);
-        printf("keygen: wrote private key %s (0600, %s)\n", out,
-               encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
-        printf("keygen: wrote public key %s (SPKI PEM)\n", pub);
+        if (is_p11(out))
+            printf("keygen: wrote private key %s (PKCS#11 token, %s)\n", out,
+                   encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
+        else
+            printf("keygen: wrote private key %s (0600, %s)\n", out,
+                   encrypted ? "encrypted" : "unencrypted PKCS#8 PEM");
+        if (is_p11(pub))
+            printf("keygen: wrote public key %s (PKCS#11 token)\n", pub);
+        else
+            printf("keygen: wrote public key %s (SPKI PEM)\n", pub);
         printf("keygen: keyid %s (SHA-256(pub)[0:8])\n", keyid);
     }
 
@@ -164,9 +187,16 @@ int cmd_keygen(int argc, char **argv) {
         }
         cra_keyid_bytes(pqpk, CRA_MLDSA_PK_BYTES, pqkid);
         crypto_wipe(pqsk, sizeof pqsk);
-        printf("keygen: wrote ML-DSA-65 private key %s (0600, %s)\n", pq_out,
-               encrypted ? "encrypted" : "unencrypted");
-        printf("keygen: wrote ML-DSA-65 public key %s\n", pq_pub);
+        if (is_p11(pq_out))
+            printf("keygen: wrote ML-DSA-65 private key %s (PKCS#11 token, %s)\n",
+                   pq_out, encrypted ? "encrypted" : "unencrypted");
+        else
+            printf("keygen: wrote ML-DSA-65 private key %s (0600, %s)\n", pq_out,
+                   encrypted ? "encrypted" : "unencrypted");
+        if (is_p11(pq_pub))
+            printf("keygen: wrote ML-DSA-65 public key %s (PKCS#11 token)\n", pq_pub);
+        else
+            printf("keygen: wrote ML-DSA-65 public key %s\n", pq_pub);
         printf("keygen: pq keyid %s (SHA-256(pub)[0:8])\n", pqkid);
     }
 
@@ -194,9 +224,16 @@ int cmd_keygen(int argc, char **argv) {
         cra_keyid_bytes(lpub, lpub_len, lkid);
         crypto_wipe(lpriv, lpriv_len);
         free(lpriv); free(lpub);
-        printf("keygen: wrote HSS-LMS private key %s (0600, %s)\n", lms_out,
-               encrypted ? "encrypted" : "unencrypted");
-        printf("keygen: wrote HSS-LMS public key %s\n", lms_pub);
+        if (is_p11(lms_out))
+            printf("keygen: wrote HSS-LMS private key %s (PKCS#11 token, %s)\n",
+                   lms_out, encrypted ? "encrypted" : "unencrypted");
+        else
+            printf("keygen: wrote HSS-LMS private key %s (0600, %s)\n", lms_out,
+                   encrypted ? "encrypted" : "unencrypted");
+        if (is_p11(lms_pub))
+            printf("keygen: wrote HSS-LMS public key %s (PKCS#11 token)\n", lms_pub);
+        else
+            printf("keygen: wrote HSS-LMS public key %s\n", lms_pub);
         printf("keygen: lms keyid %s (SHA-256(pub)[0:8])\n", lkid);
         printf("keygen: HSS-LMS capacity: %u signatures (stateful; never reuse old private state)\n",
                CRA_LMS_MAX_SIGNATURES);
@@ -226,9 +263,16 @@ int cmd_keygen(int argc, char **argv) {
         cra_keyid_bytes(xpub, xpub_len, xkid);
         crypto_wipe(xpriv, xpriv_len);
         free(xpriv); free(xpub);
-        printf("keygen: wrote XMSS private key %s (0600, %s)\n", xmss_out,
-               encrypted ? "encrypted" : "unencrypted");
-        printf("keygen: wrote XMSS public key %s\n", xmss_pub);
+        if (is_p11(xmss_out))
+            printf("keygen: wrote XMSS private key %s (PKCS#11 token, %s)\n",
+                   xmss_out, encrypted ? "encrypted" : "unencrypted");
+        else
+            printf("keygen: wrote XMSS private key %s (0600, %s)\n", xmss_out,
+                   encrypted ? "encrypted" : "unencrypted");
+        if (is_p11(xmss_pub))
+            printf("keygen: wrote XMSS public key %s (PKCS#11 token)\n", xmss_pub);
+        else
+            printf("keygen: wrote XMSS public key %s\n", xmss_pub);
         printf("keygen: xmss keyid %s (SHA-256(pub)[0:8])\n", xkid);
         printf("keygen: XMSS capacity: %u usable signatures (stateful; final tree index reserved as exhausted marker)\n",
                CRA_XMSS_MAX_SIGNATURES);

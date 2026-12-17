@@ -27,6 +27,7 @@
 #include "ed25519.h"
 #include "util.h"
 #include "monocypher.h"
+#include "pkcs11_provider.h"
 
 static const char B64[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -121,6 +122,46 @@ static int write_file_mode(const char *path, const char *data, mode_t mode) {
     return 0;
 }
 
+/* Key material storage backend: files by default, or a PKCS#11 token when
+ * the path has the form pkcs11:LABEL. */
+int cra_key_path_is_pkcs11(const char *path) {
+    return cra_pkcs11_is_path(path);
+}
+
+int cra_key_path_exists(const char *path) {
+    if (!path || !*path) return 0;
+    if (cra_pkcs11_is_path(path)) return cra_pkcs11_exists(path);
+    return access(path, F_OK) == 0 ? 1 : 0;
+}
+
+static int key_read_text(const char *path, size_t cap, char **out, size_t *len) {
+    if (len) *len = 0;
+    if (out) *out = NULL;
+    if (!path || !out) return -1;
+    if (cra_pkcs11_is_path(path)) {
+        char *buf = NULL;
+        size_t blen = 0;
+        if (cra_pkcs11_load(path, &buf, &blen) != 0) return -1;
+        if (blen > cap) {
+            crypto_wipe(buf, blen);
+            free(buf);
+            return -1;
+        }
+        *out = buf;
+        if (len) *len = blen;
+        return 0;
+    }
+    *out = cra_read_file(path, cap, len);
+    return *out ? 0 : -1;
+}
+
+static int key_write_pem(const char *path, const char *pem, size_t len,
+                         mode_t mode) {
+    if (cra_pkcs11_is_path(path))
+        return cra_pkcs11_store(path, pem, len);
+    return write_file_mode(path, pem, mode);
+}
+
 static int pem_serialize(const char *label, const unsigned char *der,
                          size_t der_len, char **out, size_t *out_len) {
     size_t b64cap = ((der_len + 2) / 3) * 4 + 1;
@@ -148,7 +189,7 @@ static int pem_write(const char *path, const char *label,
     size_t plen = 0;
     int rc;
     if (pem_serialize(label, der, der_len, &pem, &plen) != 0) return -1;
-    rc = write_file_mode(path, pem, mode);
+    rc = key_write_pem(path, pem, plen, mode);
     crypto_wipe(pem, plen);
     free(pem);
     return rc;
@@ -251,7 +292,7 @@ static int write_encrypted_pem(const char *path, const char *label,
     int rc;
     if (serialize_encrypted_pem(label, plain, plen, pass, &pem, &plen_pem) != 0)
         return -1;
-    rc = write_file_mode(path, pem, 0600);
+    rc = key_write_pem(path, pem, plen_pem, 0600);
     crypto_wipe(pem, plen_pem);
     free(pem);
     return rc;
@@ -337,7 +378,8 @@ int cra_key_save_public(const char *path, const uint8_t pk[32]) {
 
 int cra_key_load_private(const char *path, uint8_t seed[32]) {
     size_t len = 0;
-    char *text = cra_read_file(path, 64 * 1024, &len);
+    char *text = NULL;
+    if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     const char *body;
     size_t blen;
     int rc = -1;
@@ -362,7 +404,8 @@ int cra_key_load_private(const char *path, uint8_t seed[32]) {
 
 int cra_key_load_public(const char *path, uint8_t pk[32]) {
     size_t len = 0;
-    char *text = cra_read_file(path, 64 * 1024, &len);
+    char *text = NULL;
+    if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     const char *body;
     size_t blen;
     unsigned char der[128];
@@ -405,9 +448,10 @@ int cra_mldsa_save_public(const char *path, const uint8_t pk[CRA_MLDSA_PK_BYTES]
 int cra_mldsa_load_private(const char *path, uint8_t sk[CRA_MLDSA_SK_BYTES],
                            uint8_t pk[CRA_MLDSA_PK_BYTES]) {
     size_t len = 0;
-    char *text = cra_read_file(path, 128 * 1024, &len);
+    char *text = NULL;
     const char *body;
     size_t blen, outlen = 0;
+    if (key_read_text(path, 128 * 1024, &text, &len) != 0) return -1;
     unsigned char blob[PQ_PRIV_PLAIN];
     int rc = -1;
     if (!text) return -1;
@@ -430,7 +474,8 @@ int cra_mldsa_load_private(const char *path, uint8_t sk[CRA_MLDSA_SK_BYTES],
 
 int cra_mldsa_load_public(const char *path, uint8_t pk[CRA_MLDSA_PK_BYTES]) {
     size_t len = 0;
-    char *text = cra_read_file(path, 64 * 1024, &len);
+    char *text = NULL;
+    if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     const char *body;
     size_t blen;
     int rc = -1;
@@ -475,8 +520,7 @@ static int stateful_load_private_file(const char *path,
     if (out_len) *out_len = 0;
     if (encrypted) *encrypted = 0;
     if (pass_out && pass_out_sz) pass_out[0] = '\0';
-    text = cra_read_file(path, 64 * 1024, &len);
-    if (!text) return -1;
+    if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     if (pem_body_span(text, label_plain, &body, &blen) == 0) {
         int n = cra_b64_decode(body, blen, tmp, sizeof tmp);
         if (n == (int)exact_len && (!valid || valid(tmp, exact_len))) {
@@ -535,8 +579,7 @@ static int stateful_load_public_file(const char *path, const char *label,
         exact_len > sizeof tmp)
         return -1;
     if (out_len) *out_len = 0;
-    text = cra_read_file(path, 64 * 1024, &len);
-    if (!text) return -1;
+    if (key_read_text(path, 64 * 1024, &text, &len) != 0) return -1;
     if (pem_body_span(text, label, &body, &blen) == 0) {
         int n = cra_b64_decode(body, blen, tmp, sizeof tmp);
         if (n == (int)exact_len && (!valid || valid(tmp, exact_len))) {
@@ -902,6 +945,10 @@ static int verify_dsse(const char *text, const uint8_t pk[32],
 static int load_pubkeys(const char *pubpath, uint8_t keys[][32], int cap) {
     struct stat st;
     int n = 0;
+    if (cra_pkcs11_is_path(pubpath)) {
+        if (cap < 1 || cra_key_load_public(pubpath, keys[0]) != 0) return -1;
+        return 1;
+    }
     if (stat(pubpath, &st) != 0) return -1;
     if (S_ISDIR(st.st_mode)) {
         DIR *d = opendir(pubpath);
@@ -943,14 +990,30 @@ static int key_lock_acquire(const char *path, key_lock_t *lk) {
     lk->path = NULL;
     lk->fd = -1;
     if (n < 6) return -1;
-    lk->path = malloc(n);
-    if (!lk->path) return -1;
-    if (snprintf(lk->path, n, "%s.lock", path) >= (int)n) {
-        free(lk->path);
-        lk->path = NULL;
-        return -1;
+    if (cra_pkcs11_is_path(path)) {
+        const char *dir = getenv("XDG_RUNTIME_DIR");
+        char hex[65];
+        if (!dir || !*dir) dir = "/tmp";
+        cra_sha256_hex(path, strlen(path), hex);
+        lk->path = malloc(512);
+        if (!lk->path) return -1;
+        if (snprintf(lk->path, 512, "%s/cra-kit-pkcs11-%lu-%.16s.lock",
+                     dir, (unsigned long)geteuid(), hex) >= 512) {
+            free(lk->path);
+            lk->path = NULL;
+            return -1;
+        }
+        lk->fd = open(lk->path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    } else {
+        lk->path = malloc(n);
+        if (!lk->path) return -1;
+        if (snprintf(lk->path, n, "%s.lock", path) >= (int)n) {
+            free(lk->path);
+            lk->path = NULL;
+            return -1;
+        }
+        lk->fd = open(lk->path, O_RDWR | O_CREAT, 0600);
     }
-    lk->fd = open(lk->path, O_RDWR | O_CREAT, 0600);
     if (lk->fd < 0) {
         free(lk->path);
         lk->path = NULL;
@@ -1058,7 +1121,10 @@ static int persist_stateful_private(const char *path, sf_kind_t kind,
     if (serialize_stateful_private_pem(kind, priv, len, encrypted, pass,
                                        &pem, &plen) != 0)
         return -1;
-    rc = write_file_atomic_mode(path, pem, plen, 0600);
+    if (cra_pkcs11_is_path(path))
+        rc = cra_pkcs11_store(path, pem, plen);
+    else
+        rc = write_file_atomic_mode(path, pem, plen, 0600);
     crypto_wipe(pem, plen);
     free(pem);
     return rc;
@@ -1293,16 +1359,22 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
     if (!sigpath || !*sigpath) goto cleanup;
     if (pubpath && *pubpath) {
         struct stat pst;
-        if (stat(pubpath, &pst) != 0) goto cleanup;
-        nkeys = load_pubkeys(pubpath, keys, 64);
-        if (nkeys < 0) nkeys = 0;
-        if (S_ISDIR(pst.st_mode)) {
-            if (snprintf(revdir, sizeof revdir, "%s", pubpath) >= (int)sizeof revdir)
-                goto cleanup;
+        if (cra_pkcs11_is_path(pubpath)) {
+            nkeys = load_pubkeys(pubpath, keys, 64);
+            if (nkeys < 0) nkeys = 0;
+            revdir_set = 1;
         } else {
-            dir_of_path(pubpath, revdir, sizeof revdir);
+            if (stat(pubpath, &pst) != 0) goto cleanup;
+            nkeys = load_pubkeys(pubpath, keys, 64);
+            if (nkeys < 0) nkeys = 0;
+            if (S_ISDIR(pst.st_mode)) {
+                if (snprintf(revdir, sizeof revdir, "%s", pubpath) >= (int)sizeof revdir)
+                    goto cleanup;
+            } else {
+                dir_of_path(pubpath, revdir, sizeof revdir);
+            }
+            revdir_set = 1;
         }
-        revdir_set = 1;
     }
     if (pqpubpath && *pqpubpath) {
         if (cra_mldsa_load_public(pqpubpath, pqpk) != 0) goto cleanup;

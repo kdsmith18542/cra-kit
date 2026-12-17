@@ -5,6 +5,49 @@ All notable changes to cra-kit are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-16
+
+### Added
+
+- In-process PKCS#11 key/state storage provider (`src/pkcs11_provider.c`,
+  vendored p11-kit PKCS#11 header definitions in `vendor/pkcs11/`):
+  - Any key path may be `pkcs11:LABEL`, including `keygen` outputs/public
+    keys, `sign`/`sbom` private and stateful keys, and verification public
+    keys. Key/state material is stored in a `CKO_DATA` token object with
+    `CKA_PRIVATE=true` and `CKA_TOKEN=true`, using the same PEM/encrypted
+    PEM payloads as files.
+  - The PKCS#11 module is loaded at runtime with `dlopen()` from
+    `CRA_KIT_PKCS11_MODULE` (no build-time provider dependency);
+    `CRA_KIT_PKCS11_TOKEN` selects the token label (default: first
+    initialized token) and `CRA_KIT_PKCS11_PIN` or
+    `CRA_KIT_PKCS11_PIN_FILE` supplies the user PIN. Missing/wrong PIN,
+    unknown token, missing object and provider errors fail closed with
+    specific `pkcs11:` diagnostics.
+  - `keygen --force` overwrite protection checks token object existence;
+    `--passphrase-file` encryption composes with token storage.
+  - Stateful HSS/LMS and XMSS state is loaded from and persisted to the
+    token under the existing advisory lock discipline: the old object is
+    destroyed, a new object is created, and the stored bytes are read back
+    and compared before signing output is written. Persistence failure
+    discards the signature; a crash between destroy and create is
+    fail-closed (no state reuse; restore from backup).
+- SoftHSM2 integration test `tests/test_m21.py` covering token keygen,
+  overwrite protection, Ed25519/ML-DSA-65/HSS-LMS/XMSS signing and
+  verification, public keys in tokens, PIN file/wrong/missing credentials,
+  encrypted token keys, stateful state advancement across processes and
+  SBOM signing; CI build and coverage jobs install `softhsm2` and require
+  the test to run (30 ctest targets).
+
+### Changed
+
+- Version bumped to 1.4.0; README, man page, architecture/functional/
+  security/PQC/assurance docs updated for the PKCS#11 provider.
+- Fuzz targets link `src/pkcs11_provider.c` (CI, nightly, weekly and
+  OSS-Fuzz build script updated).
+- Roadmap updated: PKCS#11 token-backed storage is complete; remaining
+  items are upstream OSS-Fuzz submission and optional token-side
+  EdDSA/ML-DSA mechanisms.
+
 ## [1.3.0] - 2026-12-16
 
 ### Added
@@ -186,6 +229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libFuzzer targets with nightly fuzzing, and a 50kLOC performance
   benchmark.
 
+[1.4.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kdsmith18542/cra-kit/compare/v1.0.0...v1.1.0

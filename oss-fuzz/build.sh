@@ -21,7 +21,7 @@ OBJDIR="$(mktemp -d)"
 trap 'rm -rf "$OBJDIR"' EXIT
 
 INCLUDES="-Isrc -Ivendor/monocypher -Ivendor/pqclean/ml-dsa-65 \
-  -Ivendor/pqclean/common -Ivendor/hash-sigs -Ivendor/xmss"
+  -Ivendor/pqclean/common -Ivendor/hash-sigs -Ivendor/xmss -Ivendor/pkcs11"
 
 build_target() {
   local name="$1"
@@ -48,7 +48,7 @@ build_target fuzz_vuln \
 
 SIG_SOURCES="
   tests/fuzz_sig.c
-  src/keys.c src/ed25519.c src/mldsa.c src/stateful.c
+  src/keys.c src/ed25519.c src/mldsa.c src/stateful.c src/pkcs11_provider.c
   src/crypto.c src/util.c
   vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c
   vendor/pqclean/ml-dsa-65/ntt.c vendor/pqclean/ml-dsa-65/packing.c

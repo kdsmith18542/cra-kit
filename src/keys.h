@@ -9,6 +9,13 @@
 /* Random bytes from /dev/urandom. Returns 0 on success, -1 on error. */
 int cra_random_bytes(void *buf, size_t n);
 
+/* Private/public key material may alternatively be addressed as
+ * "pkcs11:LABEL" and stored in a PKCS#11 token (CKO_DATA object) selected
+ * by CRA_KIT_PKCS11_MODULE / CRA_KIT_PKCS11_TOKEN / CRA_KIT_PKCS11_PIN(_FILE).
+ * cra_key_path_exists returns 1 if present, 0 if absent, -1 on error. */
+int cra_key_path_is_pkcs11(const char *path);
+int cra_key_path_exists(const char *path);
+
 /* Base64 (standard alphabet, padding). Returns written length (excl. NUL)
  * or -1 on overflow/invalid input. Decode ignores ASCII whitespace. */
 int cra_b64_encode(const unsigned char *in, size_t n, char *out, size_t out_sz);

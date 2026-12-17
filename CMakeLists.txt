@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cra-kit VERSION 1.3.0 LANGUAGES C)
+project(cra-kit VERSION 1.4.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -93,6 +93,7 @@ set(SOURCES
   src/keys.c
   src/mldsa.c
   src/stateful.c
+  src/pkcs11_provider.c
   src/vuln.c
   src/policy.c
   vendor/monocypher/monocypher.c
@@ -113,7 +114,7 @@ set(SOURCES
 
 add_executable(cra-kit ${SOURCES})
 target_include_directories(cra-kit PRIVATE src include vendor/monocypher
-  vendor/pqclean/ml-dsa-65 vendor/pqclean/common vendor/hash-sigs vendor/xmss)
+  vendor/pqclean/ml-dsa-65 vendor/pqclean/common vendor/hash-sigs vendor/xmss vendor/pkcs11)
 
 # Reproducible: no build timestamp in binary
 target_compile_definitions(cra-kit PRIVATE CRA_VERSION="${PROJECT_VERSION}" CRA_KIT_VERSION="${PROJECT_VERSION}")
@@ -244,6 +245,9 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   add_test(NAME m20_integration
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m20.py
+            $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  add_test(NAME m21_integration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_m21.py
             $<TARGET_FILE:cra-kit> ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   if(EXISTS ${CMAKE_SOURCE_DIR}/tests/bench_perf.py)
     add_test(NAME perf_50kloc

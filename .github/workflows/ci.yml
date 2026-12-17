@@ -9,7 +9,23 @@ jobs:
         run: cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: build
         run: cmake --build build -j
+      - name: install-pkcs11-test-deps
+        run: |
+          set -euo pipefail
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
+          for attempt in 1 2 3; do
+            if timeout 90 sudo apt-get $APT_OPTS update; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
+          for attempt in 1 2 3; do
+            if sudo env DEBIAN_FRONTEND=noninteractive timeout 180 apt-get $APT_OPTS install -y --no-install-recommends softhsm2; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
       - name: test
+        env:
+          CRA_KIT_REQUIRE_PKCS11_TEST: "1"
         run: ctest --test-dir build --output-on-failure
       - name: smoke
         run: |
@@ -71,7 +87,7 @@ jobs:
             sleep $((attempt * 5))
           done
           for attempt in 1 2 3; do
-            if sudo env DEBIAN_FRONTEND=noninteractive timeout 180 apt-get $APT_OPTS install -y --no-install-recommends gcovr; then break; fi
+            if sudo env DEBIAN_FRONTEND=noninteractive timeout 180 apt-get $APT_OPTS install -y --no-install-recommends gcovr softhsm2; then break; fi
             if [ "$attempt" -eq 3 ]; then echo "apt-get install failed after 3 attempts" >&2; exit 1; fi
             sleep $((attempt * 5))
           done
@@ -80,6 +96,8 @@ jobs:
       - name: build-coverage
         run: cmake --build build -j
       - name: test-coverage
+        env:
+          CRA_KIT_REQUIRE_PKCS11_TEST: "1"
         run: ctest --test-dir build --output-on-failure
       - name: coverage-report
         run: gcovr -r . --xml coverage.xml --fail-under-line 50

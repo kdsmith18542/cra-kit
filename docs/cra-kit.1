@@ -1,4 +1,4 @@
-.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.3.0" "User Commands"
+.TH CRA-KIT 1 "2026-12-16" "cra-kit 1.4.0" "User Commands"
 .SH NAME
 cra-kit \- offline CRA sidecar for C firmware: SBOM, signing, VEX, CBOM and vulnerability checks
 .SH SYNOPSIS
@@ -21,7 +21,10 @@ triage, and gates releases on SBOM structure, binary binding,
 signatures, VEX, KEV and OSV-style vulnerability data.
 .PP
 The tool makes no network requests. Missing or unreadable evidence is
-reported as a failure or skip, never as a clean result. An optional
+reported as a failure or skip, never as a clean result. Key paths may be
+files or PKCS#11 token objects written as
+.BR pkcs11:LABEL
+(see ENVIRONMENT). An optional
 separate helper script
 .B refresh_snapshots.py
 (Python standard library only) can build offline OSV/KEV snapshots; see
@@ -61,7 +64,13 @@ XChaCha20-Poly1305 using the first line of the file. Prints the key
 identifier (first 8 bytes of SHA-256 of the public key as 16 hex
 characters) per algorithm. Refuses to overwrite existing key files without
 .BR \-\-force .
-Unencrypted private keys produce a warning.
+Unencrypted private keys produce a warning. Private and public key paths
+may be files or
+.B pkcs11:LABEL
+token objects; when a token path is used, key material is stored as a
+PIN-protected CKO_DATA object and existing objects are not overwritten
+without
+.BR \-\-force .
 .TP
 .B sbom [\-\-map FILE] [\-\-binary FILE] [\-\-ccdb FILE] [\-\-build-log FILE] [\-\-pkg-db DIR] [\-\-rpm-manifest FILE] [\-\-yocto-spdx FILE]... [\-\-elf-deps] [\-\-key key.pem]... [\-\-pq-key pq.pem] [\-\-lms-key lms.pem] [\-\-xmss-key xmss.pem] [\-\-cdx OUT] [\-\-spdx OUT]
 Build a build-truth SBOM. At least one of
@@ -111,7 +120,12 @@ and
 .B \-\-xmss-key
 add stateful HSS/LMS and XMSS signatures. Each signed output FILE gets
 FILE.sig (detached Ed25519 signature from the first key, when given) and
-FILE.dsse.json (DSSE envelope with one signature per key).
+FILE.dsse.json (DSSE envelope with one signature per key). Any key path may
+be a
+.B pkcs11:LABEL
+token object; stateful HSS/LMS and XMSS state is loaded from and persisted
+back to the token under an advisory lock (destroy-old/create-new with
+read-back verification, fail-closed).
 .TP
 .B sign FILE [\-\-key PRIVATE.pem]... [\-\-pq-key PQ.pem] [\-\-lms-key LMS.pem] [\-\-xmss-key XMSS.pem] [\-\-type MIME]
 Sign any file with up to 8 Ed25519 keys and optional ML-DSA-65, HSS/LMS
@@ -362,6 +376,22 @@ CRA_KIT_PASSPHRASE_FILE when non-empty.
 .B CRA_KIT_PASSPHRASE_FILE
 Path to a file whose first line (trailing CR/LF stripped) is the
 passphrase for loading encrypted private keys.
+.TP
+.B CRA_KIT_PKCS11_MODULE
+Path to a PKCS#11 shared library loaded with dlopen() when a key path of
+the form pkcs11:LABEL is used. Required for token-backed storage.
+.TP
+.B CRA_KIT_PKCS11_TOKEN
+Optional PKCS#11 token label; when unset the first initialized token is
+used.
+.TP
+.B CRA_KIT_PKCS11_PIN
+User PIN for PKCS#11 token login. Takes precedence over
+CRA_KIT_PKCS11_PIN_FILE when non-empty.
+.TP
+.B CRA_KIT_PKCS11_PIN_FILE
+Path to a file whose first line (trailing CR/LF stripped) is the PKCS#11
+user PIN.
 .TP
 .B SOURCE_DATE_EPOCH
 Unix timestamp in seconds (UTC) used as "today" for deterministic
