@@ -892,6 +892,21 @@ int cmd_check(int argc, char **argv) {
             min_sigs = (int)v;
             continue;
         }
+        if (strcmp(a, "--min-revocation-version") == 0) {
+            char *end = NULL;
+            long v;
+            if (i + 1 >= argc) {
+                fprintf(stderr, "check: --min-revocation-version requires a value\n");
+                return CRA_EXIT_USAGE;
+            }
+            v = strtol(argv[++i], &end, 10);
+            if (!end || *end || v < 1) {
+                fprintf(stderr, "check: --min-revocation-version must be a positive integer\n");
+                return CRA_EXIT_USAGE;
+            }
+            cra_set_min_revocation_version(v);
+            continue;
+        }
         if (strcmp(a, "--sbom") == 0) dst = &sbom;
         else if (strcmp(a, "--binary") == 0) dst = &binary;
         else if (strcmp(a, "--vex") == 0) dst = &vex;
@@ -910,7 +925,7 @@ int cmd_check(int argc, char **argv) {
                    "[--vuln OSV.json] [--kev FILE]\n"
                    "                       [--signature FILE --pub FILE|KEYRING "
                    "[--pq-pub FILE] [--lms-pub FILE] [--xmss-pub FILE]\n"
-                   "                       [--min-signatures N]]\n"
+                   "                       [--min-signatures N] [--min-revocation-version N]]\n"
                    "                       [--policy FILE] [--sarif OUT.sarif] [--strict]\n");
             return 0;
         } else if (a[0] != '-') {

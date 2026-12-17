@@ -44,13 +44,24 @@ int cmd_verify(int argc, char **argv) {
                 return CRA_EXIT_VERIFY_FAIL;
             }
             min_sigs = (int)v;
+        } else if (strcmp(argv[i], "--min-revocation-version") == 0) {
+            char *end = NULL;
+            long v;
+            if (i + 1 >= argc) { fprintf(stderr, "verify: --min-revocation-version requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
+            v = strtol(argv[++i], &end, 10);
+            if (!end || *end || v < 1) {
+                fprintf(stderr, "verify: --min-revocation-version must be a positive integer\n");
+                return CRA_EXIT_VERIFY_FAIL;
+            }
+            cra_set_min_revocation_version(v);
         } else if (strcmp(argv[i], "--signature") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "verify: --signature requires a value\n"); return CRA_EXIT_VERIFY_FAIL; }
             sigpath = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             printf("usage: cra-kit verify FILE [--pub pub.pem|keyring] [--pq-pub pqpub.pem]\n"
                    "                       [--lms-pub lms.pub.pem] [--xmss-pub xmss.pub.pem]\n"
-                   "                       [--signature FILE.sig] [--min-signatures N]\n");
+                   "                       [--signature FILE.sig] [--min-signatures N]\n"
+                   "                       [--min-revocation-version N]\n");
             return 0;
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "verify: unknown option %s\n", argv[i]);

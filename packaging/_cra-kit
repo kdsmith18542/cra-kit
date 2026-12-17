@@ -88,6 +88,7 @@ _cra-kit() {
                         '--xmss-pub[XMSS public key]:file:_files' \
                         '--signature[Signature file]:file:_files' \
                         '--min-signatures[Minimum valid signatures]:N:' \
+                        '--min-revocation-version[Minimum signed revocation list version]:N:' \
                         '1:file:_files' \
                         '-h[Show help]' '--help[Show help]'
                     ;;
@@ -158,6 +159,7 @@ _cra-kit() {
                         '--lms-pub[HSS/LMS public key]:file:_files' \
                         '--xmss-pub[XMSS public key]:file:_files' \
                         '--min-signatures[Minimum valid signatures]:N:' \
+                        '--min-revocation-version[Minimum signed revocation list version]:N:' \
                         '--policy[Policy TOML file]:file:_files' \
                         '--sarif[SARIF output file]:file:_files' \
                         '--strict[Require VEX evidence]' \

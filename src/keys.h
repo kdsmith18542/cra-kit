@@ -123,20 +123,27 @@ int cra_sign_file(const char *filepath, const char *payload_type,
  *  - pubpath: PEM Ed25519 public key file or directory of PEM keys.
  *    A keyring directory may contain:
  *      revoked.txt              legacy plain list of keyids
- *      revoked.json.dsse.json   signed revocation list (DSSE, payload
- *      revocation.pub.pem       {"revoked":["<keyid>",...]}), verified
- *                               with this Ed25519 public key; if present
- *                               but invalid, verification fails closed.
+ *      revoked.json.dsse.json   signed revocation list (DSSE, payloadType
+ *      revocation.pub.pem       application/vnd.cra-kit.revocation+json,
+ *                               payload {"version":N,"expires":"YYYY-MM-DD",
+ *                               "revoked":["<keyid>",...]}), verified with
+ *                               this Ed25519 public key; if present but
+ *                               invalid, expired or older than the minimum
+ *                               version, verification fails closed.
+ *    An unreadable or malformed revoked.txt also fails closed.
  *  - pqpubpath (optional): ML-DSA-65 public key file; enables
  *    verification of DSSE signatures with alg "ml-dsa-65".
  *
- * min_sigs: minimum number of distinct valid non-revoked signatures
- * required (1 for normal verification; N for threshold policies; a
+ * min_sigs: minimum number of distinct signing keys with a valid
+ * non-revoked signature required (1 for normal verification; N for threshold policies; a
  * detached signature can only ever count as 1).
  * Returns 0 on success, -2 if the only matching signatures were made by
  * revoked keys, -1 otherwise. keyid_out (optional) gets the keyid of the
  * first valid signature; valid_count_out gets the number of valid
  * signatures counted. */
+/* Minimum accepted "version" for signed revocation lists (0 = any
+ * positive version). Process-wide; set from --min-revocation-version. */
+void cra_set_min_revocation_version(long v);
 int cra_sig_verify_bytes_ex(const char *sigpath, const char *pubpath,
                             const char *pqpubpath,
                             const unsigned char *data, size_t len,

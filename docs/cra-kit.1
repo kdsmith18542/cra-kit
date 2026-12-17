@@ -186,7 +186,7 @@ resulting envelope verifies with
 and
 .BR check .
 .TP
-.B verify FILE [\-\-pub KEY_OR_KEYRING] [\-\-pq-pub PQ.pub.pem] [\-\-lms-pub LMS.pub.pem] [\-\-xmss-pub XMSS.pub.pem] [\-\-signature FILE] [\-\-min-signatures N]
+.B verify FILE [\-\-pub KEY_OR_KEYRING] [\-\-pq-pub PQ.pub.pem] [\-\-lms-pub LMS.pub.pem] [\-\-xmss-pub XMSS.pub.pem] [\-\-signature FILE] [\-\-min-signatures N] [\-\-min-revocation-version N]
 Verify a detached signature (default FILE.sig, hex or base64 Ed25519)
 or a DSSE envelope (auto-detected by a leading '{') against FILE.
 At least one of
@@ -202,12 +202,16 @@ to all algorithms.
 may name a PEM public key or a keyring directory of PEM keys; keyring
 revocation is read from revoked.txt or from a DSSE-signed revocation
 list (revoked.json.dsse.json verified with revocation.pub.pem, payload
-type application/vnd.cra-kit.revocation+json). An invalid revocation
-list fails closed. Duplicate signatures count once; revoked signatures
-do not count.
+type application/vnd.cra-kit.revocation+json, payload
+{"version":N,"expires":"YYYY-MM-DD","revoked":[...]}). An invalid,
+unversioned or expired signed list, or a malformed revoked.txt entry,
+fails closed.
+.B \-\-min-revocation-version
+rejects signed lists with a lower version. Signatures count once per
+distinct key; revoked signatures do not count.
 .B \-\-min-signatures
-(1..64, default 1) sets the threshold of distinct valid non-revoked
-signatures.
+(1..64, default 1) sets the threshold of distinct keys with a valid
+non-revoked signature.
 .TP
 .B vex add \-\-cve CVE-YYYY-NNNN+ \-\-verdict {affected,not_affected,fixed,under_investigation} [\-\-justification TEXT] [\-\-component NAME] [\-\-product NAME] [\-\-store FILE]
 Append a triage entry to the append-only JSONL store (default
@@ -226,7 +230,7 @@ stdout when
 .B \-\-out
 is omitted).
 .TP
-.B check [\-\-sbom FILE] [\-\-binary FILE] [\-\-vex FILE] [\-\-vuln OSV.json] [\-\-kev FILE] [\-\-signature FILE \-\-pub KEY_OR_KEYRING [\-\-pq-pub FILE] [\-\-lms-pub FILE] [\-\-xmss-pub FILE] [\-\-min-signatures N]] [\-\-policy FILE] [\-\-sarif OUT.sarif] [\-\-strict]
+.B check [\-\-sbom FILE] [\-\-binary FILE] [\-\-vex FILE] [\-\-vuln OSV.json] [\-\-kev FILE] [\-\-signature FILE \-\-pub KEY_OR_KEYRING [\-\-pq-pub FILE] [\-\-lms-pub FILE] [\-\-xmss-pub FILE] [\-\-min-signatures N] [\-\-min-revocation-version N]] [\-\-policy FILE] [\-\-sarif OUT.sarif] [\-\-strict]
 Offline CI gate. The SBOM defaults to sbom.cdx.json and may also be
 given positionally. When
 .B \-\-kev

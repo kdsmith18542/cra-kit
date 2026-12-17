@@ -5,6 +5,37 @@ All notable changes to cra-kit are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Signature thresholds (`--min-signatures`, policy `min_signatures`) now
+  count distinct signing keys instead of distinct signature values. Before,
+  one ML-DSA-65, HSS/LMS or XMSS key could meet a threshold alone by
+  signing more than once, because those signatures differ each time.
+- Revocation lists no longer stop at 64 keyids. Before, entries after the
+  64th in `revoked.txt` or a signed revocation list were silently ignored,
+  so those keys still verified. Lists over 100000 entries fail closed.
+- A `revoked.txt` that cannot be read (for example over the old 64 KiB read
+  limit) or holds a malformed keyid now fails closed instead of being
+  ignored.
+- Signed revocation lists must carry a positive integer `version` and an
+  `expires` date (`YYYY-MM-DD`), and must use payloadType
+  `application/vnd.cra-kit.revocation+json`. Expired lists fail closed, and
+  the new `--min-revocation-version N` option on `verify` and `check`
+  rejects lists older than a known version, limiting replay of an old list.
+  The decoded payload is now NUL-terminated before it is parsed.
+
+### Changed
+
+- Breaking: existing signed revocation lists without `version` and
+  `expires` must be re-signed with both fields.
+
+### Fixed
+
+- Nightly and weekly fuzz workflows listed `src/pkcs11_provider.c` twice in
+  the signature target, so the sig fuzzer failed to link and did not run.
+
 ## [1.5.0] - 2026-12-17
 
 ### Added

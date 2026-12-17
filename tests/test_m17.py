@@ -293,7 +293,7 @@ with tempfile.TemporaryDirectory() as td:
     assert "OK" in r.stdout and kid_xmss in r.stdout, r.stdout
     # signed revocation list (Ed25519 admin key) also revokes stateful keyid
     (ring / "revoked.txt").unlink()
-    (td / "revoked.json").write_text(json.dumps({"revoked": [kid_lms]}))
+    (td / "revoked.json").write_text(json.dumps({"version": 1, "expires": "2099-12-31", "revoked": [kid_lms]}))
     run(["sign", "revoked.json", "--key", "key.pem",
          "--type", "application/vnd.cra-kit.revocation+json"], td, 0)
     shutil.copy(td / "revoked.json.dsse.json", ring / "revoked.json.dsse.json")

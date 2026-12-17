@@ -41,15 +41,15 @@ Signs any file with up to 8 Ed25519 keys and optional ML-DSA-65, HSS/LMS and XMS
 
 ## `cra-kit verify FILE [options]`
 
-Options: `--pub KEY_OR_KEYRING`, `--pq-pub PQ.pub.pem`, `--lms-pub LMS.pub.pem`, `--xmss-pub XMSS.pub.pem`, `--signature FILE`, `--min-signatures N` (1..64, default 1). At least one of `--pub`, `--pq-pub`, `--lms-pub` or `--xmss-pub` is required.
+Options: `--pub KEY_OR_KEYRING`, `--pq-pub PQ.pub.pem`, `--lms-pub LMS.pub.pem`, `--xmss-pub XMSS.pub.pem`, `--signature FILE`, `--min-signatures N` (1..64, default 1), `--min-revocation-version N` (lowest accepted signed revocation list `version`). At least one of `--pub`, `--pq-pub`, `--lms-pub` or `--xmss-pub` is required.
 
 - Default signature path is `FILE.sig`.
 - Accepts a detached signature (hex or base64, Ed25519) or a DSSE envelope (auto-detected by a leading `{`). For DSSE, the envelope payload must match `FILE` byte-for-byte; each signature entry is verified according to its `alg` (`ed25519` against `--pub` keys, `ml-dsa-65` against `--pq-pub`, `hss-lms` against `--lms-pub`, `xmss` against `--xmss-pub`). Unknown algorithms and wrong signature lengths fail closed.
 - `--pub` may be a PEM public key file or a keyring directory of PEM keys. Keyring revocation sources (revocation keyids apply to signatures from all algorithms):
-  - `revoked.txt`: legacy plain keyid list (one per line, `#` comments allowed).
-  - `revoked.json.dsse.json` + `revocation.pub.pem`: DSSE-signed revocation list (`payloadType` `application/vnd.cra-kit.revocation+json`, payload `{"revoked":["<keyid>",...]}`) verified with the Ed25519 key in `revocation.pub.pem`. If present but invalid, verification fails closed.
-- Valid signatures are counted once per distinct signature value (duplicate replay does not raise the count). Revoked signatures do not count.
-- Exit `0` when at least `--min-signatures` distinct valid non-revoked signatures verify, printing the count and first keyid. Exit `4` on invalid signature, threshold not met, or a signature that verifies only under revoked key(s).
+  - `revoked.txt`: legacy plain keyid list (one per line, `#` comments allowed). Each entry must be a hex keyid of at least 16 characters; a malformed entry or an unreadable file fails closed.
+  - `revoked.json.dsse.json` + `revocation.pub.pem`: DSSE-signed revocation list (`payloadType` `application/vnd.cra-kit.revocation+json`, payload `{"version":N,"expires":"YYYY-MM-DD","revoked":["<keyid>",...]}`) verified with the Ed25519 key in `revocation.pub.pem`. `version` must be a positive integer (at least `--min-revocation-version` when given) and `expires` a date that has not passed (today comes from `SOURCE_DATE_EPOCH` when set); this limits replay of an older signed list. If present but invalid, unversioned, expired, of another `payloadType`, or holding a malformed keyid, verification fails closed. Revocation lists have no fixed size cap; lists over 100000 entries fail closed.
+- Valid signatures are counted once per distinct signing key: duplicate replay, or several different signatures from one key (ML-DSA-65 is hedged; HSS/LMS and XMSS signatures change with each state index), do not raise the count. Revoked signatures do not count.
+- Exit `0` when at least `--min-signatures` distinct keys have a valid non-revoked signature, printing the count and first keyid. Exit `4` on invalid signature, threshold not met, or a signature that verifies only under revoked key(s).
 
 ## `cra-kit dsse pae|attach`
 
@@ -68,7 +68,7 @@ External HSM/PKCS#11 signing workflow (Ed25519). Private keys stay outside cra-k
 
 ## `cra-kit check [options]`
 
-Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING [--pq-pub PQ.pub.pem] [--lms-pub LMS.pub.pem] [--xmss-pub XMSS.pub.pem] [--min-signatures N]`, `--policy FILE`, `--sarif OUT.sarif`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
+Options: `--sbom FILE` (default `sbom.cdx.json`), `--binary FILE`, `--vex FILE`, `--vuln FILE`, `--kev FILE`, `--signature FILE --pub KEY_OR_KEYRING [--pq-pub PQ.pub.pem] [--lms-pub LMS.pub.pem] [--xmss-pub XMSS.pub.pem] [--min-signatures N] [--min-revocation-version N]`, `--policy FILE`, `--sarif OUT.sarif`, `--strict`. If `--kev` or `--vuln` is omitted, `.crakit/kev.json` and `.crakit/vuln.json` are used automatically when present.
 
 Checks performed:
 

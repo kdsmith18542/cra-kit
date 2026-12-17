@@ -22,6 +22,7 @@
 #include <dirent.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <limits.h>
 #include "keys.h"
 #include "crypto.h"
 #include "ed25519.h"
@@ -1223,58 +1224,175 @@ out:
 
 /* ---- revocation lists ---- */
 
+/* Upper bound on revoked keyids held in memory. Lists larger than this fail
+ * closed instead of silently dropping entries. */
+#define CRA_REVLIST_MAX 100000
+#define CRA_REVOCATION_PAYLOAD_TYPE "application/vnd.cra-kit.revocation+json"
+
 typedef struct {
-    char ids[64][17];
+    char (*ids)[17];
     int n;
+    int cap;
 } revlist_t;
 
-static void revlist_add(revlist_t *rl, const char *id, size_t len) {
+static long g_min_revocation_version = 0;
+
+void cra_set_min_revocation_version(long v) {
+    g_min_revocation_version = v > 0 ? v : 0;
+}
+
+static void revlist_free(revlist_t *rl) {
+    free(rl->ids);
+    rl->ids = NULL;
+    rl->n = 0;
+    rl->cap = 0;
+}
+
+static int is_hex_char(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+/* Adds the first 16 hex characters of id. Returns -1 (fail closed) for an
+ * entry that is not a keyid or when the list cannot hold it. */
+static int revlist_add(revlist_t *rl, const char *id, size_t len) {
     char kid[17];
-    if (len < 16 || rl->n >= 64) return;
+    if (len < 16) return -1;
     for (int i = 0; i < 16; i++) {
         char c = id[i];
+        if (!is_hex_char(c)) return -1;
         if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
         kid[i] = c;
     }
+    for (size_t i = 16; i < len; i++)
+        if (!is_hex_char(id[i])) return -1;
     kid[16] = '\0';
     for (int i = 0; i < rl->n; i++)
-        if (strcmp(rl->ids[i], kid) == 0) return;
+        if (strcmp(rl->ids[i], kid) == 0) return 0;
+    if (rl->n >= rl->cap) {
+        int ncap = rl->cap ? rl->cap * 2 : 64;
+        char (*nids)[17];
+        if (rl->cap >= CRA_REVLIST_MAX) return -1;
+        if (ncap > CRA_REVLIST_MAX) ncap = CRA_REVLIST_MAX;
+        nids = realloc(rl->ids, (size_t)ncap * sizeof *nids);
+        if (!nids) return -1;
+        rl->ids = nids;
+        rl->cap = ncap;
+    }
     memcpy(rl->ids[rl->n], kid, 17);
     rl->n++;
+    return 0;
+}
+
+/* Reads a non-negative integer member "key" from a JSON object. */
+static int json_get_uint(const char *json, const char *key, long *out) {
+    char pat[64];
+    const char *p;
+    long v = 0;
+    int digits = 0;
+    if (snprintf(pat, sizeof pat, "\"%s\"", key) >= (int)sizeof pat) return -1;
+    p = strstr(json, pat);
+    if (!p || strstr(p + 1, pat)) return -1; /* missing or duplicated */
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != ':') return -1;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    while (*p >= '0' && *p <= '9') {
+        if (v > (LONG_MAX - 9) / 10) return -1;
+        v = v * 10 + (*p - '0');
+        p++;
+        digits++;
+    }
+    if (!digits) return -1;
+    if (*p != ',' && *p != '}' && *p != ' ' && *p != '\t' &&
+        *p != '\n' && *p != '\r')
+        return -1;
+    *out = v;
+    return 0;
+}
+
+static int valid_ymd(const char *s) {
+    if (strlen(s) != 10 || s[4] != '-' || s[7] != '-') return 0;
+    for (int i = 0; i < 10; i++) {
+        if (i == 4 || i == 7) continue;
+        if (s[i] < '0' || s[i] > '9') return 0;
+    }
+    int m = (s[5] - '0') * 10 + (s[6] - '0');
+    int d = (s[8] - '0') * 10 + (s[9] - '0');
+    return m >= 1 && m <= 12 && d >= 1 && d <= 31;
 }
 
 /* Signed revocation list: <dir>/revoked.json.dsse.json signed by the
- * Ed25519 key in <dir>/revocation.pub.pem. Payload is JSON
- * {"revoked":["<keyid>",...]}. Returns 0 if absent or valid, -1 if
- * present but invalid (fail closed). */
+ * Ed25519 key in <dir>/revocation.pub.pem, payloadType
+ * application/vnd.cra-kit.revocation+json. Payload is JSON
+ * {"version":N,"expires":"YYYY-MM-DD","revoked":["<keyid>",...]}.
+ * version must be a positive integer (and at least the value set with
+ * cra_set_min_revocation_version); a list past its expires date is
+ * rejected so an old list cannot be replayed indefinitely.
+ * Returns 0 if absent or valid, -1 if present but invalid (fail closed). */
 static int revlist_load_signed(const char *dir, revlist_t *rl) {
     char jp[1200], pkp[1200];
+    char ptype[160] = "", expires[32] = "", today[11];
     uint8_t revpk[32];
     size_t len = 0;
     char *env, *dec;
     const char *p64 = NULL, *rp, *q;
     size_t p64len = 0, cap;
+    long version = 0;
     int dn, ok = 0;
 
     if (snprintf(jp, sizeof jp, "%s/revoked.json.dsse.json", dir) >= (int)sizeof jp)
         return -1;
-    if (access(jp, R_OK) != 0) return 0;
+    if (access(jp, F_OK) != 0) return 0;
     if (snprintf(pkp, sizeof pkp, "%s/revocation.pub.pem", dir) >= (int)sizeof pkp)
         return -1;
     if (cra_key_load_public(pkp, revpk) != 0) return -1;
     env = cra_read_file(jp, 1024 * 1024, &len);
     if (!env) return -1;
+    if (!cra_json_get_string(env, "payloadType", ptype, sizeof ptype) ||
+        strcmp(ptype, CRA_REVOCATION_PAYLOAD_TYPE) != 0) {
+        fprintf(stderr, "revocation: %s must have payloadType %s\n", jp,
+                CRA_REVOCATION_PAYLOAD_TYPE);
+        free(env);
+        return -1;
+    }
     if (json_raw_string(env, "payload", &p64, &p64len) != 0) { free(env); return -1; }
     cap = (p64len / 4 + 1) * 3;
-    dec = malloc(cap ? cap : 1);
+    dec = malloc(cap + 1);
     if (!dec) { free(env); return -1; }
     dn = cra_b64_decode(p64, p64len, (unsigned char *)dec, cap);
     if (dn < 0) { free(dec); free(env); return -1; }
-    if (verify_dsse(env, revpk, (const unsigned char *)dec, (size_t)dn) != 0) {
+    dec[dn] = '\0';
+    if (memchr(dec, '\0', (size_t)dn) ||
+        verify_dsse(env, revpk, (const unsigned char *)dec, (size_t)dn) != 0) {
         free(dec); free(env); return -1;
     }
+    if (json_get_uint(dec, "version", &version) != 0 || version < 1) {
+        fprintf(stderr, "revocation: %s payload needs a positive integer "
+                        "\"version\"\n", jp);
+        goto done;
+    }
+    if (version < g_min_revocation_version) {
+        fprintf(stderr, "revocation: %s has version %ld, older than the "
+                        "required minimum %ld\n", jp, version,
+                g_min_revocation_version);
+        goto done;
+    }
+    if (!cra_json_get_string(dec, "expires", expires, sizeof expires) ||
+        !valid_ymd(expires)) {
+        fprintf(stderr, "revocation: %s payload needs \"expires\" as "
+                        "YYYY-MM-DD\n", jp);
+        goto done;
+    }
+    cra_today(today);
+    if (strcmp(today, expires) > 0) {
+        fprintf(stderr, "revocation: %s expired on %s; re-sign a current "
+                        "list\n", jp, expires);
+        goto done;
+    }
     rp = strstr(dec, "\"revoked\"");
-    if (rp) {
+    if (rp && !strstr(rp + 1, "\"revoked\"")) {
         q = strchr(rp, '[');
         if (q) {
             q++;
@@ -1286,23 +1404,34 @@ static int revlist_load_signed(const char *dir, revlist_t *rl) {
                 const char *s = q;
                 while (*q && *q != '"') q++;
                 if (*q != '"') break;
-                revlist_add(rl, s, (size_t)(q - s));
+                if (revlist_add(rl, s, (size_t)(q - s)) != 0) {
+                    fprintf(stderr, "revocation: %s has an invalid keyid "
+                                    "entry or too many entries\n", jp);
+                    break;
+                }
                 q++;
             }
         }
     }
+done:
     free(dec);
     free(env);
     return ok ? 0 : -1;
 }
 
-static void revlist_load_txt(const char *dir, revlist_t *rl) {
+/* Legacy revoked.txt: one keyid per line, '#' comments. Returns 0 if absent
+ * or valid, -1 if present but unreadable or malformed (fail closed). */
+static int revlist_load_txt(const char *dir, revlist_t *rl) {
     char path[1200];
     size_t len = 0, i = 0;
     char *text;
-    if (snprintf(path, sizeof path, "%s/revoked.txt", dir) >= (int)sizeof path) return;
-    text = cra_read_file(path, 64 * 1024, &len);
-    if (!text) return;
+    if (snprintf(path, sizeof path, "%s/revoked.txt", dir) >= (int)sizeof path) return -1;
+    if (access(path, F_OK) != 0) return 0;
+    text = cra_read_file(path, 4u * 1024u * 1024u, &len);
+    if (!text) {
+        fprintf(stderr, "revocation: cannot read %s\n", path);
+        return -1;
+    }
     while (i < len) {
         size_t start;
         while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' ||
@@ -1312,15 +1441,23 @@ static void revlist_load_txt(const char *dir, revlist_t *rl) {
         start = i;
         while (i < len && text[i] != ' ' && text[i] != '\t' && text[i] != '\r' &&
                text[i] != '\n' && text[i] != ',' && text[i] != '#') i++;
-        revlist_add(rl, text + start, i - start);
+        if (revlist_add(rl, text + start, i - start) != 0) {
+            fprintf(stderr, "revocation: %s has an invalid keyid entry or "
+                            "too many entries\n", path);
+            free(text);
+            return -1;
+        }
     }
     free(text);
+    return 0;
 }
 
 static int revlist_load(const char *dir, revlist_t *rl) {
+    rl->ids = NULL;
     rl->n = 0;
+    rl->cap = 0;
     if (revlist_load_signed(dir, rl) != 0) return -1;
-    revlist_load_txt(dir, rl);
+    if (revlist_load_txt(dir, rl) != 0) return -1;
     return 0;
 }
 
@@ -1330,11 +1467,12 @@ static int revlist_has(const revlist_t *rl, const char *kid) {
     return 0;
 }
 
-static int sig_seen(char seen[][65], int nseen, const uint8_t *sig, size_t siglen) {
-    char hex[65];
-    cra_sha256_hex(sig, siglen, hex);
+/* Thresholds count distinct signing keys, not distinct signature values:
+ * ML-DSA-65 is hedged and HSS/LMS and XMSS advance state per signature, so
+ * one key can produce many different valid signatures over the same PAE. */
+static int signer_seen(char seen[][65], int nseen, const char *signer) {
     for (int i = 0; i < nseen; i++)
-        if (strcmp(seen[i], hex) == 0) return 1;
+        if (strcmp(seen[i], signer) == 0) return 1;
     return 0;
 }
 
@@ -1358,7 +1496,7 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
     char pqkid[17] = "", lmskid[17] = "", xmsskid[17] = "";
     char revdir[1024] = ".";
     int revdir_set = 0;
-    revlist_t rl;
+    revlist_t rl = {NULL, 0, 0};
     char *text = NULL;
     unsigned char *dec = NULL;
     unsigned char *pae = NULL;
@@ -1460,6 +1598,7 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
             const char *alg = NULL, *s64 = NULL;
             size_t alen = 0, s64len = 0, bcap;
             int algcode = 1, sn = -1, matched = 0, matched_alg = 0;
+            char signer[65] = "";
             unsigned char *sigbuf;
 
             if (!sigkey) break;
@@ -1495,6 +1634,7 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
                     if (revlist_has(&rl, kid)) { revoked_match = 1; continue; }
                     matched = 1;
                     matched_alg = 1;
+                    cra_sha256_hex(keys[k], 32, signer);
                     if (!first_kid[0]) memcpy(first_kid, kid, 17);
                     break;
                 }
@@ -1507,6 +1647,7 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
                     } else {
                         matched = 1;
                         matched_alg = 2;
+                        cra_sha256_hex(pqpk, CRA_MLDSA_PK_BYTES, signer);
                         if (!first_kid[0]) memcpy(first_kid, pqkid, 17);
                     }
                 }
@@ -1519,6 +1660,7 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
                     } else {
                         matched = 1;
                         matched_alg = 3;
+                        cra_sha256_hex(lmspk, lmspk_len, signer);
                         if (!first_kid[0]) memcpy(first_kid, lmskid, 17);
                     }
                 }
@@ -1531,13 +1673,14 @@ int cra_sig_verify_bytes_ex2(const char *sigpath, const char *pubpath,
                     } else {
                         matched = 1;
                         matched_alg = 4;
+                        cra_sha256_hex(xmsspk, xmsspk_len, signer);
                         if (!first_kid[0]) memcpy(first_kid, xmsskid, 17);
                     }
                 }
             }
-            if (matched && sn > 0 && nseen < 64 &&
-                !sig_seen(seen, nseen, sigbuf, (size_t)sn)) {
-                cra_sha256_hex(sigbuf, (size_t)sn, seen[nseen]);
+            if (matched && sn > 0 && signer[0] && nseen < 64 &&
+                !signer_seen(seen, nseen, signer)) {
+                memcpy(seen[nseen], signer, 65);
                 nseen++;
                 valid_count++;
                 if (matched_alg == 1) cnt_ed++;
@@ -1583,6 +1726,7 @@ cleanup:
     free(pae);
     free(dec);
     free(text);
+    revlist_free(&rl);
     crypto_wipe(keys, sizeof keys);
     return rc;
 }

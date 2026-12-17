@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory() as td:
 
     # --- signed revocation list ---
     shutil.copy(pathlib.Path(td, "admin.pub.pem"), pathlib.Path(ring, "revocation.pub.pem"))
-    pathlib.Path(td, "revoked.json").write_text(json.dumps({"revoked": [kids[0]]}))
+    pathlib.Path(td, "revoked.json").write_text(json.dumps(
+        {"version": 3, "expires": "2099-12-31", "revoked": [kids[0]]}))
     run(["sign", "revoked.json", "--key", "admin.pem",
          "--type", "application/vnd.cra-kit.revocation+json"], td, 0)
     shutil.copy(pathlib.Path(td, "revoked.json.dsse.json"),
@@ -89,7 +90,8 @@ with tempfile.TemporaryDirectory() as td:
     orig = revpath.read_text()
     rev = json.loads(orig)
     rev["payload"] = base64.b64encode(
-        ('{"revoked":["' + kids[1] + '"]}').encode()).decode()
+        ('{"version":3,"expires":"2099-12-31","revoked":["' + kids[1] +
+         '"]}').encode()).decode()
     revpath.write_text(json.dumps(rev))
     run(["verify", "only2.txt", "--pub", "ring"], td, 4)
     # missing revocation.pub.pem with a signed list also fails closed
@@ -97,6 +99,47 @@ with tempfile.TemporaryDirectory() as td:
     os.remove(pathlib.Path(ring, "revocation.pub.pem"))
     run(["verify", "only2.txt", "--pub", "ring"], td, 4)
     shutil.copy(pathlib.Path(td, "admin.pub.pem"), pathlib.Path(ring, "revocation.pub.pem"))
+    run(["verify", "only2.txt", "--pub", "ring"], td, 0)
+
+    # minimum revocation list version: list is version 3
+    run(["verify", "only2.txt", "--pub", "ring",
+         "--min-revocation-version", "3"], td, 0)
+    r = run(["verify", "only2.txt", "--pub", "ring",
+             "--min-revocation-version", "4"], td, 4)
+    assert "older than the required minimum" in r.stderr, r.stderr
+    run(["verify", "only2.txt", "--pub", "ring",
+         "--min-revocation-version", "0"], td, 4)
+
+    def signed_list(payload, ptype="application/vnd.cra-kit.revocation+json"):
+        pathlib.Path(td, "rl.json").write_text(payload)
+        run(["sign", "rl.json", "--key", "admin.pem", "--type", ptype], td, 0)
+        shutil.copy(pathlib.Path(td, "rl.json.dsse.json"), revpath)
+
+    # expired, unversioned, malformed or wrongly typed signed lists fail closed
+    signed_list(json.dumps({"version": 4, "expires": "2020-01-01",
+                            "revoked": [kids[0]]}))
+    r = run(["verify", "only2.txt", "--pub", "ring"], td, 4)
+    assert "expired on 2020-01-01" in r.stderr, r.stderr
+    signed_list(json.dumps({"revoked": [kids[0]]}))
+    r = run(["verify", "only2.txt", "--pub", "ring"], td, 4)
+    assert "\"version\"" in r.stderr, r.stderr
+    signed_list(json.dumps({"version": 4, "revoked": [kids[0]]}))
+    run(["verify", "only2.txt", "--pub", "ring"], td, 4)
+    signed_list(json.dumps({"version": 4, "expires": "2099-12-31",
+                            "revoked": ["not-a-keyid-at-all"]}))
+    run(["verify", "only2.txt", "--pub", "ring"], td, 4)
+    signed_list(json.dumps({"version": 4, "expires": "2099-12-31",
+                            "revoked": [kids[0]]}), "application/json")
+    r = run(["verify", "only2.txt", "--pub", "ring"], td, 4)
+    assert "payloadType" in r.stderr, r.stderr
+    # more than 64 revoked keyids: the last one still revokes
+    many = ["%016x" % (0x1000 + n) for n in range(200)] + [kids[1]]
+    signed_list(json.dumps({"version": 5, "expires": "2099-12-31",
+                            "revoked": many}))
+    r = run(["verify", "only2.txt", "--pub", "ring"], td, 4)
+    assert "REVOKED" in r.stdout, r.stdout
+    signed_list(json.dumps({"version": 5, "expires": "2099-12-31",
+                            "revoked": [kids[0]]}))
     run(["verify", "only2.txt", "--pub", "ring"], td, 0)
 
     # legacy revoked.txt still supported (no signed list present)
@@ -107,5 +150,38 @@ with tempfile.TemporaryDirectory() as td:
         "# revoked keys\n" + kids[1] + "\n")
     r = run(["verify", "only2.txt", "--pub", "legacy"], td, 4)
     assert "REVOKED" in r.stdout, r.stdout
+    # revoked.txt with more than 64 entries: the last one still revokes
+    pathlib.Path(legacy, "revoked.txt").write_text(
+        "".join("%016x\n" % (0x1000 + n) for n in range(500)) + kids[1] + "\n")
+    r = run(["verify", "only2.txt", "--pub", "legacy"], td, 4)
+    assert "REVOKED" in r.stdout, r.stdout
+    # a malformed revoked.txt entry fails closed instead of being ignored
+    pathlib.Path(legacy, "revoked.txt").write_text("# typo\nnot-a-keyid\n")
+    r = run(["verify", "only2.txt", "--pub", "legacy"], td, 4)
+    assert "invalid keyid" in r.stderr, r.stderr
+    pathlib.Path(legacy, "revoked.txt").write_text("# none\n")
+    run(["verify", "only2.txt", "--pub", "legacy"], td, 0)
+
+    # one key cannot meet a threshold alone, even with several distinct
+    # signatures (ML-DSA-65 signing is hedged, so each signature differs)
+    # (own directory: td holds a signed revocation list without its key)
+    pqd = os.path.join(td, "pqdir")
+    os.mkdir(pqd)
+    run(["keygen", "--out", "pqed.pem", "--pub", "pqed.pub.pem",
+         "--pq-out", "pq.pem", "--pq-pub", "pqdir/pq.pub.pem"], td, 0)
+    pathlib.Path(td, "pq.txt").write_text("pq threshold\n")
+    sigs = []
+    for _ in range(2):
+        run(["sign", "pq.txt", "--key", "pqed.pem", "--pq-key", "pq.pem"], td, 0)
+        d = json.loads(pathlib.Path(td, "pq.txt.dsse.json").read_text())
+        sigs += [s for s in d["signatures"] if s.get("alg") == "ml-dsa-65"]
+    assert len(sigs) == 2 and sigs[0]["sig"] != sigs[1]["sig"]
+    d["signatures"] = sigs
+    pathlib.Path(td, "pq2.dsse.json").write_text(json.dumps(d))
+    r = run(["verify", "pq.txt", "--pq-pub", "pqdir/pq.pub.pem",
+             "--signature", "pq2.dsse.json", "--min-signatures", "2"], td, 4)
+    assert "only 1 valid" in r.stdout, r.stdout
+    run(["verify", "pq.txt", "--pq-pub", "pqdir/pq.pub.pem",
+         "--signature", "pq2.dsse.json"], td, 0)
 
 print("m12 integration: all assertions passed")

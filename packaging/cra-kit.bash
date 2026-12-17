@@ -53,7 +53,7 @@ _cra_kit() {
         sign)
             opts="--key --pq-key --lms-key --xmss-key --type -h --help" ;;
         verify)
-            opts="--pub --pq-pub --lms-pub --xmss-pub --signature --min-signatures -h --help" ;;
+            opts="--pub --pq-pub --lms-pub --xmss-pub --signature --min-signatures --min-revocation-version -h --help" ;;
         dsse)
             subcmds="pae attach"
             opts="--type --out --keyid --sig --pub -h --help" ;;
@@ -61,7 +61,7 @@ _cra_kit() {
             subcmds="add list export"
             opts="--store --cve --verdict --justification --component --product --out -h --help" ;;
         check)
-            opts="--sbom --binary --vex --vuln --kev --signature --pub --pq-pub --lms-pub --xmss-pub --min-signatures --policy --sarif --strict -h --help" ;;
+            opts="--sbom --binary --vex --vuln --kev --signature --pub --pq-pub --lms-pub --xmss-pub --min-signatures --min-revocation-version --policy --sarif --strict -h --help" ;;
         cbom)
             opts="--project-root --out -h --help" ;;
         docs)
