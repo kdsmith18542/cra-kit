@@ -128,8 +128,7 @@ allocations remain checked.
 
 All workflows pin each GitHub Action to a full commit SHA with its version in a
 comment. `.github/dependabot.yml` groups weekly GitHub Actions updates into one
-PR and updates the SHA and comment together. Existing workflow triggers and jobs
-are otherwise unchanged.
+PR and updates the SHA and comment together.
 
 | Workflow | Triggers | What it does |
 | --- | --- | --- |
@@ -140,9 +139,8 @@ are otherwise unchanged.
 | `fuzz-weekly.yml` | `schedule` (`43 4 * * 0`), `workflow_dispatch` | Same three targets and corpora, 1800 s per target (`fail-fast: false`). |
 | `release.yml` | tags `v*`, `workflow_dispatch` | Static stripped builds for `x86_64-linux-musl`, `aarch64-linux-gnu` and `riscv64-linux-gnu`; qemu smoke tests for the cross targets; per-target self-SBOM/CBOM; format validation; build-provenance attestation; artifact upload; attach artifacts to the GitHub release on tag runs. |
 
-CI is intentionally Linux x86-64 only; see the gaps below. A separate
-`ci-style.yml` is not present because there is no formatting/lint configuration
-in the repository to enforce; build warnings are `-Werror` in CMake.
+CI runs on Linux x86-64; see [Limitations](#limitations). Build warnings are
+`-Werror` in CMake.
 
 ## Fuzzing
 
@@ -196,33 +194,15 @@ invoke `cpack` or attach those packages. Static musl builds cannot load a
 PKCS#11 provider with `dlopen` (see `docs/08-ASSURANCE.md`); use a dynamic build
 for token-backed workflows.
 
-## Known gaps and follow-ups
+## Limitations
 
-- **Platform coverage:** build, coverage, CodeQL and fuzzing run only on
-  `ubuntu-latest` x86-64. ARM64 and RISC-V binaries are cross-compiled and
-  qemu-smoke-tested only in the release workflow on tags/manual runs. There is
-  no native macOS, Windows or Linux ARM CI, and no 32-bit ARM release target.
-- **Sanitizers:** the full CTest suite is not run under ASan/UBSan in a
-  workflow; only fuzz targets use ASan/UBSan in CI. Add a sanitizer job if that
-  assurance claim needs CI enforcement.
-- **Lint/style:** no clang-format, shellcheck or Python lint job exists, and no
-  formatter configuration is checked in. `ci-style.yml` was intentionally not
-  added.
-- **Pinned toolchains and dependencies:** runner images are `ubuntu-latest` and
-  apt packages (`softhsm2`, `clang`, `gcovr`) are unpinned; `requirements-ci.txt`
-  pins Python packages but was validated with Python 3.12 while the CI runner's
-  Python version floats. Dependabot only tracks GitHub Actions; Python pins and
-  vendored C sources are updated manually. CodeQL has no scheduled run, and no
-  dependency-review/secret-scanning workflow is configured.
-- **Fuzzing:** nightly and weekly workflows run the same targets with different
-  time budgets; a corpus regression job or corpus artifact upload is not
-  configured, and OSS-Fuzz onboarding is pending.
-- **Release:** no Windows/macOS binaries, no CPack TGZ/DEB attachment in
-  `release.yml`, and no cross-target reproducibility check. The workflow
-  generates self-SBOM/CBOM and GitHub provenance attestations but does not sign
-  the self-SBOM with DSSE even though `SECURITY.md` says releases ship DSSE
-  signatures; reconcile that before relying on the claim. Coverage enforces a
-  line-only 50% floor.
-- **README badges:** not added because `README.md` has uncommitted local edits.
-  After those edits land, add `ci`/`codeql`/`release` status badges and link
-  this development guide from the README docs list.
+- Build, coverage, CodeQL and fuzzing run on Ubuntu x86-64 only. ARM64 and
+  RISC-V binaries are cross-compiled and qemu-smoke-tested in release runs;
+  there are no macOS, Windows, Linux ARM or 32-bit ARM builds.
+- No clang-format, shellcheck or Python lint job is configured. Runner images
+  and apt packages are unpinned; `requirements-ci.txt` pins Python packages.
+  Dependabot tracks GitHub Actions only.
+- Nightly and weekly fuzz runs use the same three targets with different time
+  budgets; OSS-Fuzz onboarding is pending.
+- Release artifacts cover Linux targets only; `release.yml` does not invoke
+  CPack or sign the self-SBOM with DSSE. Coverage enforces a 50% line floor.
