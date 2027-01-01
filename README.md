@@ -1,5 +1,9 @@
 # cra-kit — CRA sidecar for C firmware
 
+[![CI](https://github.com/kdsmith18542/cra-kit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/cra-kit/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/kdsmith18542/cra-kit/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/cra-kit/actions/workflows/codeql.yml)
+[![License](https://img.shields.io/github/license/kdsmith18542/cra-kit)](LICENSE)
+
 Single-binary, offline-first compliance tool for teams shipping C firmware on MCU, Linux and RISC-V.
 
 ```
